@@ -117,25 +117,29 @@ END {
         emit("swap_total_bytes", "gauge", swap_total * 1024)
         emit("swap_used_bytes", "gauge", (swap_total - swap_free) * 1024)
     }
-    while ((getline < "/proc/vmstat") > 0) {
+    while (!skip_oom && (getline < "/proc/vmstat") > 0) {
         if ($1 == "oom_kill" && $2 ~ /^[0-9]+$/) {
             emit("oom_kill_events_total", "counter", $2)
             break
         }
     }
-    close("/proc/vmstat")
+    if (!skip_oom) close("/proc/vmstat")
     print "]"
 }
 ''', '/proc/meminfo']
 
 
-def proc_memory_config(result, target):
+def proc_memory_config(result, target, observer_oom=False):
     """Replace the essential observer's memory reader without changing other inputs."""
     host = result['sources']['host']
     inputs = result['transforms']['host_format']['inputs']
     if 'proc_memory' in result['sources']:
         # Upgrade the rc55 reader in place.
-        inputs.remove('proc_memory_json')
+        if 'proc_memory_json' in inputs:
+            inputs.remove('proc_memory_json')
+        essential = result['transforms']['host_essential']['inputs']
+        if 'proc_memory_json' in essential:
+            essential.remove('proc_memory_json')
         result['tests'] = [test for test in result['tests']
                            if test['name'] != 'Linux swap sample keeps the existing gauge and identity']
     else:
@@ -143,7 +147,9 @@ def proc_memory_config(result, target):
             raise RuntimeError('proc_memory:unexpected_host_collectors')
         host['collectors'].remove('memory')
     result['sources']['proc_memory'] = {
-        'type': 'exec', 'command': PROC_MEMORY_COMMAND, 'mode': 'scheduled',
+        'type': 'exec', 'command': (
+            [PROC_MEMORY_COMMAND[0], '-v', 'skip_oom=1', *PROC_MEMORY_COMMAND[1:]]
+            if observer_oom else PROC_MEMORY_COMMAND), 'mode': 'scheduled',
         'scheduled': {'exec_interval_secs': host['scrape_interval_secs']},
         'include_stderr': False,
     }

@@ -476,3 +476,14 @@ servicio antes de guardar el nuevo baseline. La confirmación local se registra
 en el journal con la identidad del host, sin valores de memoria ni secretos, y
 `verify` muestra la última confirmación reciente y el estado del contador OOM.
 La recepción de métricas en Better Stack se confirma con una consulta externa.
+
+## 4.0.0-rc57
+
+En observadores esenciales con el lector procfs, el preflight comprueba si
+Vector puede obtener `oom_kill`. Cuando el usuario de Vector carece de acceso
+y el colector existente puede leerlo, el colector publica el contador en su
+ciclo normal, conservando el cero inicial y las etiquetas de host. Vector
+omite la lectura de este contador cuando el colector lo publica.
+La actualización comprueba el primer ciclo del colector y la muestra local
+de RAM y swap antes de aceptar el cambio. Los hosts que publican OOM desde
+Vector conservan ese origen.

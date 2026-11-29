@@ -292,8 +292,11 @@ def observer_health(meta):
         if age >= max_age:
             return dict(result, heartbeat='stale')
         failed = sorted(k for k, v in components.items() if v == 'failed' or v is False)
-        return {'heartbeat': 'fresh', 'status': 'degraded' if failed else 'ok',
-                'degraded_components': failed}
+        result = {'heartbeat': 'fresh', 'status': 'degraded' if failed else 'ok',
+                  'degraded_components': failed}
+        if meta.get('oom_counter_source') == 'observer':
+            result['oom_counter_available'] = components.get('oom_counter') == 'available'
+        return result
     except FileNotFoundError:
         return dict(result, heartbeat='missing')
     except (OSError, ValueError, RuntimeError, TypeError, KeyError):
@@ -409,6 +412,10 @@ def status(publish=False, quiet=False):
             sample = health.proc_memory_sample(meta['target'], time.time() - 600)
             event['memory_sampling'] = dict(
                 sample or {'last_sample_at': None, 'oom_counter_available': None}, source='procfs')
+            if meta.get('oom_counter_source') == 'observer':
+                event['memory_sampling'].update(
+                    oom_counter_source='observer', oom_counter_available=(
+                        observer.get('oom_counter_available') if observer else None))
         elif any('memory' in source.get('collectors', []) for source in config.get('sources', {}).values()):
             event['memory_sampling'] = {'source': 'vector_host_metrics'}
     if quiet:

@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import collector
 import config
 import installer
 from test_upgrade_rc15 import TARGET
@@ -40,6 +41,27 @@ class ProcMemoryTests(unittest.TestCase):
         self.assertFalse(report['swap_configured'])
         self.assertNotIn('memory', proposed['sources']['host']['collectors'])
         self.assertIn('proc_memory_json', proposed['transforms']['host_essential']['inputs'])
+
+    def test_oom_fallback_keeps_zero_and_has_a_single_publisher(self):
+        with tempfile.TemporaryDirectory() as folder:
+            vmstat = Path(folder) / 'vmstat'
+            vmstat.write_text('unrelated 12\noom_kill 0\n')
+            self.assertEqual(collector.read_oom_kill(vmstat), 0)
+            vmstat.write_text('unrelated 12\n')
+            self.assertIsNone(collector.read_oom_kill(vmstat))
+        gauges = [{'name': name, 'gauge': {'value': 1024 if name == 'memory_total_bytes' else 0}}
+                  for name in installer.PROC_MEMORY_METRICS]
+        with patch.object(installer, 'load', return_value=graph()), \
+                patch.object(installer, 'run', return_value=subprocess.CompletedProcess([], 23)), \
+                patch.object(installer, 'execute', return_value=subprocess.CompletedProcess(
+                    [], 0, json.dumps(gauges))), \
+                patch.object(installer.context_cleanup, 'validate'), \
+                patch.object(collector, 'read_oom_kill', return_value=0):
+            proposed, report = installer.proc_memory_plan(self.meta)
+        self.assertEqual(report['oom_counter_source'], 'observer')
+        command = proposed['sources']['proc_memory']['command']
+        rows = json.loads(subprocess.check_output(command, text=True))
+        self.assertNotIn('memory_oom_kill_events_total', {row['name'] for row in rows})
 
     def test_readable_swaps_keep_native_vector_collection(self):
         with patch.object(installer, 'load', return_value=graph()), \

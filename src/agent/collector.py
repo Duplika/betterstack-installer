@@ -26,7 +26,7 @@ ACCESS = re.compile(r'^\S+\s+\S+\s+\S+\s+\[[^\]]+\]\s+"(?P<method>[A-Z]+)\s+(?P<
 DOMAIN = re.compile(r'^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$')
 USER = re.compile(r'^[a-zA-Z0-9_-]{1,64}$')
 TEMPLATE_VERSION = 4
-COLLECTOR_RELEASE = '4.0.0-rc56'
+COLLECTOR_RELEASE = '4.0.0-rc57'
 
 
 SAMPLE_INTERVAL_SECONDS = 300
@@ -1260,8 +1260,29 @@ def main_dedicated(profile, state, out, started):
     finish_essential(out, state, started, now, components, None, 'dedicated-host-v1')
 
 
+def read_oom_kill(path=Path('/proc/vmstat')):
+    with path.open() as rows:
+        for row in rows:
+            fields = row.split()
+            if fields and fields[0] == 'oom_kill':
+                if len(fields) == 2 and fields[1].isascii() and fields[1].isdigit():
+                    return int(fields[1])
+                break
+    return None
+
+
 def finish_essential(out, state, started, now, components, diagnostic, policy, **inventory_counts):
     import resource
+    if out.profile.get('oom_counter_observer'):
+        try:
+            count = read_oom_kill()
+        except OSError:
+            count = None
+        if count is None:
+            components['oom_counter'] = 'failed'
+        else:
+            out.counter('memory_oom_kill_events_total', count)
+            components['oom_counter'] = 'available'
     usage, children = resource.getrusage(resource.RUSAGE_SELF), resource.getrusage(resource.RUSAGE_CHILDREN)
     duration = time.monotonic() - started
     out.metric('duplika_collector_cpu_with_children_seconds', usage.ru_utime + usage.ru_stime + children.ru_utime + children.ru_stime)

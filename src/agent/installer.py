@@ -479,6 +479,8 @@ WantedBy=timers.target
         meta['resource_sampling'] = ({'processes_seconds': None, 'lve_seconds': 900, 'history_only': True, 'access_default': False, 'inventory_seconds': 43200, **({'disk_io_seconds': 300} if load(profile_path).get('disk_io_observer') else {})}
             if load(profile_path).get('monitoring_policy') == 'essential-v1' else {'processes_seconds': 300, 'lve_seconds': 300})
         meta['monitoring_policy'] = load(profile_path).get('monitoring_policy', 'observer-v4')
+    if pipeline_variant == 'observer-v4' and load(profile_path).get('oom_counter_observer'):
+        meta['oom_counter_source'] = 'observer'
     if storage_enabled:
         meta['storage_observer'] = True
     if caps.get('os_id') == 'cloudlinux' and caps.get('edition') in ('CloudLinux OS Shared', 'CloudLinux OS Shared Pro', 'CloudLinux OS Admin'):
@@ -767,6 +769,7 @@ def validate_v4_upgrade(target, caps):
     reviewed_versions['4.0.0-rc45'] = 'upgrade_rc45.json'
     reviewed_versions['4.0.0-rc46'] = 'upgrade_rc46.json'
     reviewed_versions['4.0.0-rc47'] = 'upgrade_rc47.json'
+    reviewed_versions['4.0.0-rc56'] = 'upgrade_rc56.json'
     reviewed_versions['4.0.0-rc55'] = 'upgrade_rc55.json'
     reviewed_versions['4.0.0-rc54'] = 'upgrade_rc54.json'
     reviewed_versions['4.0.0-rc53'] = 'upgrade_rc53.json'
@@ -794,7 +797,7 @@ def validate_v4_upgrade(target, caps):
     expected = observer_base_paths() + runtime_files() + [UNITS / (NAME + '.service'), UNITS / (NAME + '.timer')]
     had_storage = previous in ('4.0.0-rc15', '4.0.0-rc17', '4.0.0-rc18', '4.0.0-rc19', '4.0.0-rc20', '4.0.0-rc21', '4.0.0-rc22', '4.0.0-rc23', '4.0.0-rc24', '4.0.0-rc26', '4.0.0-rc27')
     had_storage = had_storage or previous in ('4.0.0-rc28', '4.0.0-rc29', '4.0.0-rc30', '4.0.0-rc31', '4.0.0-rc32', '4.0.0-rc33', '4.0.0-rc34', '4.0.0-rc36', '4.0.0-rc37', '4.0.0-rc38', '4.0.0-rc39', '4.0.0-rc40', '4.0.0-rc41', '4.0.0-rc42', '4.0.0-rc43')
-    had_storage = had_storage or previous in ('4.0.0-rc44', '4.0.0-rc45', '4.0.0-rc46', '4.0.0-rc47', '4.0.0-rc48', '4.0.0-rc49', '4.0.0-rc50', '4.0.0-rc51', '4.0.0-rc52', '4.0.0-rc53', '4.0.0-rc54', '4.0.0-rc55')
+    had_storage = had_storage or previous in ('4.0.0-rc44', '4.0.0-rc45', '4.0.0-rc46', '4.0.0-rc47', '4.0.0-rc48', '4.0.0-rc49', '4.0.0-rc50', '4.0.0-rc51', '4.0.0-rc52', '4.0.0-rc53', '4.0.0-rc54', '4.0.0-rc55', '4.0.0-rc56')
     if had_storage:
         expected += storage_paths()
     if (old.get('pipeline_variant') != 'observer-v4' or old.get('configuration_schema') != SCHEMA
@@ -884,6 +887,7 @@ def verify_new_observer_cycle(started_after):
             or not {'processes', 'lve', 'access', 'kernel'}.issubset(health.get('components', {}))
             or 'failed' in health.get('components', {}).values()):
         raise RuntimeError('upgrade:new_observer_cycle_not_verified')
+    return health
 
 
 def verify_new_storage_cycle(started_after):
@@ -956,7 +960,7 @@ PROC_MEMORY_METRICS = {'memory_total_bytes', 'memory_available_bytes',
 
 def eligible_memory_observer(meta):
     return (meta.get('pipeline_variant') == 'observer-v4'
-            and meta.get('agent_version') in ('4.0.0-rc54', '4.0.0-rc55', VERSION)
+            and meta.get('agent_version') in ('4.0.0-rc54', '4.0.0-rc55', '4.0.0-rc56', VERSION)
             and bool(meta.get('migration_review', {}).get('base_monitoring')))
 
 
@@ -966,8 +970,12 @@ def proc_memory_plan(old, explicit=False):
         raise RuntimeError('proc_memory:requires_reviewed_essential_observer')
     original = load(old['config_path'])
     existing_reader = 'proc_memory' in original['sources']
-    if 'proc_memory_json' in original['transforms']['host_essential']['inputs']:
-        return None, {'memory_source': 'procfs', 'memory_reason': 'already_active'}
+    if (old['agent_version'] == VERSION
+            and 'proc_memory_json' in original['transforms']['host_essential']['inputs']):
+        report = {'memory_source': 'procfs', 'memory_reason': 'already_active'}
+        if old.get('oom_counter_source') == 'observer':
+            report['oom_counter_source'] = 'observer'
+        return None, report
 
     command = """import sys
 try:
@@ -992,13 +1000,22 @@ except PermissionError:
             or gauges['memory_available_bytes'] > gauges['memory_total_bytes']
             or gauges['memory_swap_used_bytes'] > gauges['memory_swap_total_bytes']):
         raise RuntimeError('proc_memory:invalid_native_sample')
-    proposed = config.proc_memory_config(original, old['target'])
+    vector_oom = any(row['name'] == 'memory_oom_kill_events_total' for row in payload)
+    observer_oom = False
+    if not vector_oom:
+        import collector
+        try:
+            observer_oom = collector.read_oom_kill() is not None
+        except OSError:
+            pass
+    proposed = config.proc_memory_config(original, old['target'], observer_oom=observer_oom)
     context_cleanup.validate(proposed, old['vector_binary'], execute, isolate_data=True)
     return proposed, {'memory_source': 'procfs',
                       'memory_reason': 'proc_swaps_denied' if access.returncode == 23 else
                       'existing_procfs' if existing_reader else 'explicit_selection',
                       'swap_configured': gauges['memory_swap_total_bytes'] > 0,
-                      'oom_counter_available': any(row['name'] == 'memory_oom_kill_events_total' for row in payload)}
+                      'oom_counter_available': vector_oom or observer_oom,
+                      'oom_counter_source': 'observer' if observer_oom else 'vector' if vector_oom else 'unavailable'}
 
 
 def wait_proc_memory_sample(target, since):
@@ -1010,7 +1027,7 @@ def wait_proc_memory_sample(target, since):
     raise RuntimeError('proc_memory:live_sample_missing')
 
 
-def upgrade_v4(target, caps, dedicated_host=False, memory_config=None):
+def upgrade_v4(target, caps, dedicated_host=False, memory_config=None, observer_oom=False):
     if memory_config is not None and load(BASE / 'manifest.json').get('agent_version') == VERSION:
         validate_current(target, caps)
         old = load(BASE / 'manifest.json')
@@ -1024,7 +1041,8 @@ def upgrade_v4(target, caps, dedicated_host=False, memory_config=None):
              UNITS / (NAME + '.service'), UNITS / (NAME + '.timer')]
     refresh_observer = old['agent_version'] in ('4.0.0-rc6', '4.0.0-rc7', '4.0.0-rc10', '4.0.0-rc12', '4.0.0-rc13', '4.0.0-rc15', '4.0.0-rc17', '4.0.0-rc18', '4.0.0-rc19', '4.0.0-rc20', '4.0.0-rc21', '4.0.0-rc22', '4.0.0-rc23', '4.0.0-rc24', '4.0.0-rc26', '4.0.0-rc27')
     refresh_observer = refresh_observer or old['agent_version'] in ('4.0.0-rc28', '4.0.0-rc29', '4.0.0-rc30', '4.0.0-rc31', '4.0.0-rc32', '4.0.0-rc33', '4.0.0-rc34', '4.0.0-rc36', '4.0.0-rc37', '4.0.0-rc38', '4.0.0-rc39', '4.0.0-rc40', '4.0.0-rc41', '4.0.0-rc42', '4.0.0-rc43')
-    refresh_observer = refresh_observer or old['agent_version'] in ('4.0.0-rc44', '4.0.0-rc45', '4.0.0-rc46', '4.0.0-rc47', '4.0.0-rc48', '4.0.0-rc49', '4.0.0-rc50', '4.0.0-rc51', '4.0.0-rc52', '4.0.0-rc53', '4.0.0-rc54', '4.0.0-rc55')
+    refresh_observer = refresh_observer or old['agent_version'] in ('4.0.0-rc44', '4.0.0-rc45', '4.0.0-rc46', '4.0.0-rc47', '4.0.0-rc48', '4.0.0-rc49', '4.0.0-rc50', '4.0.0-rc51', '4.0.0-rc52', '4.0.0-rc53', '4.0.0-rc54', '4.0.0-rc55', '4.0.0-rc56')
+    refresh_observer = refresh_observer or observer_oom
     if dedicated_host and (not refresh_observer or cron is not None):
         raise RuntimeError('dedicated:incompatible_publisher_or_observer')
     if not refresh_observer:
@@ -1082,6 +1100,8 @@ def upgrade_v4(target, caps, dedicated_host=False, memory_config=None):
                 first_cycle_after = time.time()
                 write(CLOUD / 'collector.py', (HERE / 'collector.py').read_bytes(), 0o700)
                 profile['agent_version'] = VERSION
+                if proposed is not None:
+                    profile['oom_counter_observer'] = observer_oom
                 if old.get('capabilities') != caps:
                     profile['capabilities'] = caps
                 write(CLOUD / 'profile.json', identity.canonical(profile))
@@ -1092,17 +1112,6 @@ def upgrade_v4(target, caps, dedicated_host=False, memory_config=None):
                     write(storage, (HERE / 'storage.py').read_bytes(), 0o700)
                     if trusted_executable('restorecon'):
                         execute(['restorecon', '-F', str(storage)])
-            # Do not join an old job that has released its lock but is still exiting.
-            wait_observer_inactive()
-            execute(['systemctl', 'start', 'duplika-cloudlinux-observer.service'], timeout=60)
-            verify_new_observer_cycle(first_cycle_after)
-            if refresh_storage:
-                wait_observer_inactive(service=storage_service)
-                storage_cycle_after = time.time()
-                execute(['systemctl', 'start', storage_service], timeout=60)
-                verify_new_storage_cycle(storage_cycle_after)
-                execute(['systemctl', 'start', storage_timer])
-            execute(['systemctl', 'start', observer_timer])
         if proposed is not None:
             path = Path(old['config_path'])
             if identity.snapshot([str(path)], str(path)) != {str(path): old['baseline'][str(path)]}:
@@ -1118,6 +1127,21 @@ def upgrade_v4(target, caps, dedicated_host=False, memory_config=None):
                      'validate', '--no-environment', '--config-json', str(path)])
             transport_started = time.time()
             execute(['systemctl', 'restart', transport])
+        if refresh_observer:
+            # Do not join an old job that has released its lock but is still exiting.
+            wait_observer_inactive()
+            execute(['systemctl', 'start', 'duplika-cloudlinux-observer.service'], timeout=60)
+            sample = verify_new_observer_cycle(first_cycle_after)
+            if observer_oom and sample.get('components', {}).get('oom_counter') != 'available':
+                raise RuntimeError('proc_memory:observer_oom_sample_missing')
+            if refresh_storage:
+                wait_observer_inactive(service=storage_service)
+                storage_cycle_after = time.time()
+                execute(['systemctl', 'start', storage_service], timeout=60)
+                verify_new_storage_cycle(storage_cycle_after)
+                execute(['systemctl', 'start', storage_timer])
+            execute(['systemctl', 'start', observer_timer])
+        if proposed is not None:
             wait_proc_memory_sample(target, transport_started)
         activate(target, caps, Path(old['config_path']), Path(old['profile_path']),
             [name for name in old['services'] if name not in (NAME + '.timer', 'duplika-storage-observer.timer')],
@@ -1387,7 +1411,8 @@ def main():
             changes = args.operation == 'upgrade' and (
                 proposed is not None or meta['agent_version'] != VERSION)
             if changes:
-                upgrade_v4(target, caps, memory_config=proposed)
+                upgrade_v4(target, caps, memory_config=proposed,
+                           observer_oom=memory.get('oom_counter_source') == 'observer')
                 request_publication(target)
             print(json.dumps(dict(memory, host=target['host'], changes_applied=changes,
                                   migration_from=meta['agent_version'], installer_version=VERSION)))
