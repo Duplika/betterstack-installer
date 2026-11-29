@@ -450,3 +450,14 @@ Incident-only process details (blocked or at least 80% of one CPU core), bounded
 Explicit `--aggregate-errors` migration for the byte-reviewed inherited minimal-v4 transport: non-critical LSAPI aborts and SQL sync errors become five-minute summaries with counts and time bounds. Critical and other errors bypass aggregation. Metrics, inputs, credentials, offsets and checkpoints are preserved. Aggregation is in-memory and is not an audit log; abrupt termination may lose an unflushed window. This option must be selected during version upgrade. Normal upgrades retain inherited pipelines.
 
 Reviewed upgrade proof from rc20 added. Candidate requires native pilot and remote acceptance; no servers are automatically updated.
+
+## 4.0.0-rc55
+
+La actualización explícita `--proc-memory` admite observadores esenciales
+rc54. Ejecutar primero `preflight --proc-memory` y luego
+`upgrade --proc-memory`. El preflight comprueba RAM y swap con el usuario
+de Vector y valida la configuración candidata con el binario instalado.
+El lector usa `/proc/meminfo` y `/proc/vmstat` cada 60 segundos y conserva
+los nombres y las etiquetas de las métricas. El contador de OOM se emite
+cuando el usuario tiene acceso a vmstat. La transacción incluye la
+configuración y el servicio de Vector en su reversión.

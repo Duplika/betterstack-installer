@@ -767,6 +767,7 @@ def validate_v4_upgrade(target, caps):
     reviewed_versions['4.0.0-rc45'] = 'upgrade_rc45.json'
     reviewed_versions['4.0.0-rc46'] = 'upgrade_rc46.json'
     reviewed_versions['4.0.0-rc47'] = 'upgrade_rc47.json'
+    reviewed_versions['4.0.0-rc54'] = 'upgrade_rc54.json'
     reviewed_versions['4.0.0-rc53'] = 'upgrade_rc53.json'
     reviewed_versions['4.0.0-rc52'] = 'upgrade_rc52.json'
     reviewed_versions['4.0.0-rc51'] = 'upgrade_rc51.json'
@@ -792,7 +793,7 @@ def validate_v4_upgrade(target, caps):
     expected = observer_base_paths() + runtime_files() + [UNITS / (NAME + '.service'), UNITS / (NAME + '.timer')]
     had_storage = previous in ('4.0.0-rc15', '4.0.0-rc17', '4.0.0-rc18', '4.0.0-rc19', '4.0.0-rc20', '4.0.0-rc21', '4.0.0-rc22', '4.0.0-rc23', '4.0.0-rc24', '4.0.0-rc26', '4.0.0-rc27')
     had_storage = had_storage or previous in ('4.0.0-rc28', '4.0.0-rc29', '4.0.0-rc30', '4.0.0-rc31', '4.0.0-rc32', '4.0.0-rc33', '4.0.0-rc34', '4.0.0-rc36', '4.0.0-rc37', '4.0.0-rc38', '4.0.0-rc39', '4.0.0-rc40', '4.0.0-rc41', '4.0.0-rc42', '4.0.0-rc43')
-    had_storage = had_storage or previous in ('4.0.0-rc44', '4.0.0-rc45', '4.0.0-rc46', '4.0.0-rc47', '4.0.0-rc48', '4.0.0-rc49', '4.0.0-rc50', '4.0.0-rc51', '4.0.0-rc52', '4.0.0-rc53')
+    had_storage = had_storage or previous in ('4.0.0-rc44', '4.0.0-rc45', '4.0.0-rc46', '4.0.0-rc47', '4.0.0-rc48', '4.0.0-rc49', '4.0.0-rc50', '4.0.0-rc51', '4.0.0-rc52', '4.0.0-rc53', '4.0.0-rc54')
     if had_storage:
         expected += storage_paths()
     if (old.get('pipeline_variant') != 'observer-v4' or old.get('configuration_schema') != SCHEMA
@@ -948,15 +949,32 @@ def external_lve_cron(target, caps):
     return original, quiet
 
 
-def upgrade_v4(target, caps, dedicated_host=False):
+def proc_memory_plan(old):
+    import config
+    if (old['pipeline_variant'] != 'observer-v4'
+            or not old.get('migration_review', {}).get('base_monitoring')):
+        raise RuntimeError('proc_memory:requires_essential_observer')
+    probe = execute(['runuser', '-u', 'duplikaobs', '--', *config.PROC_MEMORY_COMMAND])
+    names = {json.loads(line)['name'] for line in probe.stdout.splitlines()}
+    if not {'memory_total_bytes', 'memory_available_bytes', 'memory_swap_total_bytes',
+            'memory_swap_used_bytes'} <= names:
+        raise RuntimeError('proc_memory:incomplete_native_sample')
+    proposed = config.proc_memory_config(load(old['config_path']))
+    context_cleanup.validate(proposed, old['vector_binary'], execute)
+    return proposed
+
+
+def upgrade_v4(target, caps, dedicated_host=False, proc_memory=False):
     old = validate_v4_upgrade(target, caps)
     identity.status(quiet=True)  # Must be healthy before any write or service change.
+    proposed = proc_memory_plan(old) if proc_memory else None
+    transport = 'duplika-betterstack-cloudlinux.service'
     cron = external_lve_cron(target, caps)
     paths = [*runtime_files(), BASE / 'manifest.json', BASE / 'complete',
              UNITS / (NAME + '.service'), UNITS / (NAME + '.timer')]
     refresh_observer = old['agent_version'] in ('4.0.0-rc6', '4.0.0-rc7', '4.0.0-rc10', '4.0.0-rc12', '4.0.0-rc13', '4.0.0-rc15', '4.0.0-rc17', '4.0.0-rc18', '4.0.0-rc19', '4.0.0-rc20', '4.0.0-rc21', '4.0.0-rc22', '4.0.0-rc23', '4.0.0-rc24', '4.0.0-rc26', '4.0.0-rc27')
     refresh_observer = refresh_observer or old['agent_version'] in ('4.0.0-rc28', '4.0.0-rc29', '4.0.0-rc30', '4.0.0-rc31', '4.0.0-rc32', '4.0.0-rc33', '4.0.0-rc34', '4.0.0-rc36', '4.0.0-rc37', '4.0.0-rc38', '4.0.0-rc39', '4.0.0-rc40', '4.0.0-rc41', '4.0.0-rc42', '4.0.0-rc43')
-    refresh_observer = refresh_observer or old['agent_version'] in ('4.0.0-rc44', '4.0.0-rc45', '4.0.0-rc46', '4.0.0-rc47', '4.0.0-rc48', '4.0.0-rc49', '4.0.0-rc50', '4.0.0-rc51', '4.0.0-rc52', '4.0.0-rc53')
+    refresh_observer = refresh_observer or old['agent_version'] in ('4.0.0-rc44', '4.0.0-rc45', '4.0.0-rc46', '4.0.0-rc47', '4.0.0-rc48', '4.0.0-rc49', '4.0.0-rc50', '4.0.0-rc51', '4.0.0-rc52', '4.0.0-rc53', '4.0.0-rc54')
     if dedicated_host and (not refresh_observer or cron is not None):
         raise RuntimeError('dedicated:incompatible_publisher_or_observer')
     if not refresh_observer:
@@ -982,6 +1000,9 @@ def upgrade_v4(target, caps, dedicated_host=False):
         paths += storage_paths()
     services_to_restore = [*services, *([storage_timer] if add_storage else []),
                            *([storage_service] if add_storage or refresh_storage else [])]
+    if proposed is not None:
+        paths.append(Path(old['config_path']))
+        services_to_restore.append(transport)
     with upgrade_transaction(paths, services_to_restore, target, caps):
         execute(['systemctl', 'stop', *services])
         if refresh_observer:
@@ -1021,6 +1042,17 @@ def upgrade_v4(target, caps, dedicated_host=False):
                     write(storage, (HERE / 'storage.py').read_bytes(), 0o700)
                     if trusted_executable('restorecon'):
                         execute(['restorecon', '-F', str(storage)])
+                if proposed is not None:
+                    path = Path(old['config_path'])
+                    uid, gid, mode = path.stat().st_uid, path.stat().st_gid, path.stat().st_mode & 0o777
+                    write(path, identity.canonical(proposed), mode)
+                    os.chown(path, uid, gid)
+                    path.chmod(mode)
+                    if trusted_executable('restorecon'):
+                        execute(['restorecon', '-F', str(path)])
+                    execute(['runuser', '-u', 'duplikaobs', '--', old['vector_binary'],
+                             'validate', '--no-environment', '--config-json', str(path)])
+                    execute(['systemctl', 'restart', transport])
             # Do not join an old job that has released its lock but is still exiting.
             wait_observer_inactive()
             execute(['systemctl', 'start', 'duplika-cloudlinux-observer.service'], timeout=60)
@@ -1199,6 +1231,8 @@ def main():
                    help='Retirar contexto cPanel y cron rutinario sólo de la base context-r6 revisada')
     p.add_argument('--aggregate-errors', action='store_true', help='Agrupar errores repetidos sólo en la base minimal-v4 revisada')
     p.add_argument('--deduplicate-filesystems', action='store_true', help='Consolidar capacidad equivalente de montajes del perfil mínimo')
+    p.add_argument('--proc-memory', action='store_true',
+                   help='Recolectar memoria y swap desde procfs en un observer esencial revisado')
     p.add_argument('--dedicated-host', action='store_true', help='Actualizar un observer esencial para recolectar sólo métricas del servidor')
     p.add_argument('--base-monitoring', action='store_true', help='Instalar o migrar a la base esencial común con CPU agregada')
     p.add_argument('--minimal-host', action='store_true', help='Retirar lectores de logs de transportes heredados revisados; conservar métricas esenciales')
@@ -1207,6 +1241,11 @@ def main():
     p.add_argument('--minutes', type=int, default=30)
     p.add_argument('--readers', nargs='+', choices=['access', 'lve', 'processes', 'wordpress'])
     args = p.parse_args()
+    if args.proc_memory and (args.operation not in ('preflight', 'upgrade') or any((
+            args.dedicated_host, args.deduplicate_filesystems, args.base_monitoring, args.minimal_host,
+            args.essential_monitoring, args.aggregate_errors, args.simplify_context,
+            args.recover_bootstrap, args.recover_partial))):
+        p.error('--proc-memory requiere preflight o upgrade sin otras migraciones')
     if args.dedicated_host and (args.operation not in ('preflight', 'upgrade') or any((
             args.base_monitoring, args.minimal_host, args.essential_monitoring, args.aggregate_errors,
             args.simplify_context, args.recover_bootstrap, args.recover_partial))):
@@ -1276,6 +1315,23 @@ def main():
     caps = secure_target(target)
     if args.operation == 'preflight':
         cgroups_pilot(target, caps)
+    if args.proc_memory:
+        meta = load(BASE / 'manifest.json')
+        if meta['agent_version'] == VERSION:
+            validate_current(target, caps)
+            if 'proc_memory' not in load(meta['config_path'])['sources']:
+                raise RuntimeError('proc_memory:select_during_version_upgrade')
+        elif meta['agent_version'] != '4.0.0-rc54':
+            raise RuntimeError('proc_memory:requires_reviewed_rc54')
+        elif args.operation == 'preflight':
+            proc_memory_plan(validate_v4_upgrade(target, caps))
+            identity.status(quiet=True)
+        else:
+            upgrade_v4(target, caps, proc_memory=True)
+            request_publication(target)
+        print(json.dumps({'memory_source': 'procfs', 'host': target['host'],
+                          'changes_applied': args.operation == 'upgrade' and meta['agent_version'] != VERSION}))
+        return
     if args.deduplicate_filesystems:
         if args.operation not in ('preflight', 'upgrade') or any((args.dedicated_host, args.aggregate_errors,
                 args.simplify_context, args.base_monitoring, args.minimal_host, args.essential_monitoring)):

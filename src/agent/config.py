@@ -96,3 +96,57 @@ def make_config(profile, token, ingest):
         result = cpu_graph(result, 'host_essential', 'metrics')
     return result
 
+
+
+PROC_MEMORY_COMMAND = ['/usr/bin/awk', r'''
+function emit(name, kind, value) {
+    printf "{\"name\":\"memory_%s\",\"%s\":{\"value\":%.0f}}\n", name, kind, value
+}
+$1 == "MemTotal:" && $2 ~ /^[0-9]+$/ && $3 == "kB" { total = $2 + 0 }
+$1 == "MemAvailable:" && $2 ~ /^[0-9]+$/ && $3 == "kB" { available = $2 + 0 }
+$1 == "SwapTotal:" && $2 ~ /^[0-9]+$/ && $3 == "kB" { swap_total = $2 + 0 }
+$1 == "SwapFree:" && $2 ~ /^[0-9]+$/ && $3 == "kB" { swap_free = $2 + 0 }
+END {
+    if (total > 0 && available != "" && available <= total) {
+        emit("total_bytes", "gauge", total * 1024)
+        emit("available_bytes", "gauge", available * 1024)
+    }
+    if (swap_total != "" && swap_free != "" && swap_free <= swap_total) {
+        emit("swap_total_bytes", "gauge", swap_total * 1024)
+        emit("swap_used_bytes", "gauge", (swap_total - swap_free) * 1024)
+    }
+    while ((getline < "/proc/vmstat") > 0) {
+        if ($1 == "oom_kill" && $2 ~ /^[0-9]+$/) {
+            emit("oom_kill_events_total", "counter", $2)
+            break
+        }
+    }
+    close("/proc/vmstat")
+}
+''', '/proc/meminfo']
+
+
+def proc_memory_config(result):
+    """Replace only the Linux memory reader in an essential observer graph."""
+    host = result['sources']['host']
+    if host['collectors'].count('memory') != 1 or 'proc_memory' in result['sources']:
+        raise RuntimeError('proc_memory:unexpected_host_collectors')
+    host['collectors'].remove('memory')
+    result['sources']['proc_memory'] = {
+        'type': 'exec', 'command': PROC_MEMORY_COMMAND, 'mode': 'scheduled',
+        'scheduled': {'exec_interval_secs': host['scrape_interval_secs']},
+        'include_stderr': False,
+    }
+    result['transforms']['proc_memory_json'] = {
+        'type': 'remap', 'inputs': ['proc_memory'], 'drop_on_error': True,
+        'source': 'sample = parse_json!(string!(.message))\nsample.timestamp = .timestamp\n. = sample',
+    }
+    result['transforms']['host_format']['inputs'].append('proc_memory_json')
+    result['tests'].append({
+        'name': 'Linux swap sample keeps the existing gauge and identity',
+        'inputs': [{'insert_at': 'proc_memory_json', 'type': 'log', 'log_fields': {
+            'message': '{"name":"memory_swap_used_bytes","gauge":{"value":0}}'}}],
+        'outputs': [{'extract_from': 'host_essential', 'conditions': [{'type': 'vrl', 'source':
+            'assert_eq!(.name, "memory_swap_used_bytes")\nassert_eq!(.gauge.value, 0)\nassert!(exists(.tags.host))'}]}],
+    })
+    return result
