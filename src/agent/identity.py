@@ -304,7 +304,8 @@ def status(publish=False, quiet=False):
     meta = json.loads(read(BASE / 'manifest.json'))
     hashes = snapshot(meta['critical_paths'], meta['config_path'])
     drift = hashes != meta['baseline']
-    uri, token = destination(json.loads(read(meta['config_path'])), meta['target'],
+    config = json.loads(read(meta['config_path']))
+    uri, token = destination(config, meta['target'],
                              allow_metrics_only=bool(meta.get('migration_review', {}).get('minimal_host')))
     services = {}
     for name in meta['services']:
@@ -403,6 +404,13 @@ def status(publish=False, quiet=False):
         atomic(STATE / 'last-send.json', {'integrity_digest': digest,
                'status_digest': status_digest, 'host_inventory_at': event['host_inventory']['observed_at'],
                'inventory_at': time.time() if event.get('inventory_daily') else old.get('inventory_at', 0)})
+    if not publish and not quiet:
+        if 'proc_memory' in config.get('sources', {}):
+            sample = health.proc_memory_sample(meta['target'], time.time() - 600)
+            event['memory_sampling'] = dict(
+                sample or {'last_sample_at': None, 'oom_counter_available': None}, source='procfs')
+        elif any('memory' in source.get('collectors', []) for source in config.get('sources', {}).values()):
+            event['memory_sampling'] = {'source': 'vector_host_metrics'}
     if quiet:
         pass
     elif publish and not due:

@@ -48,13 +48,15 @@ def prepare(original):
     return config
 
 
-def validate(config, vector, execute):
+def validate(config, vector, execute, isolate_data=False):
     if not vector:
         raise RuntimeError('cleanup:vector_binary_missing')
     # These files contain a source credential. No command output or contents leave
     # this private temporary directory; delete it after both native checks.
     with tempfile.TemporaryDirectory(prefix='duplika-context-review-', dir='/root') as folder:
         path = Path(folder) / 'vector.json'
+        if isolate_data:
+            config = dict(config, data_dir=folder)
         path.write_text(json.dumps(config))
         path.chmod(0o600)
         execute([vector, 'test', '--config-json', str(path)])

@@ -112,7 +112,42 @@ def main():
         path=Path(folder)/'common-observer.json';path.write_text(json.dumps(common_observer))
         subprocess.run([args.vector,'test','--config-json',str(path)],check=True,timeout=120)
         subprocess.run([args.vector,'validate','--no-environment','--config-json',str(path)],check=True,timeout=120)
+    check_proc_memory(args.vector, common_observer)
     print('Synthetic context cleanup: ' + str(len(config['tests'])) + ' native Vector cases passed.')
+
+
+
+def check_proc_memory(vector, original):
+    target = {'host': 'cloud.example.net', 'server_ip': '203.0.113.20'}
+    config = observer_config.proc_memory_config(copy.deepcopy(original), target)
+    with tempfile.TemporaryDirectory() as folder:
+        folder = Path(folder)
+        config['data_dir'] = str(folder)
+        path = folder / 'memory.json'
+        path.write_text(json.dumps(config))
+        subprocess.run([vector, 'validate', '--no-environment', '--config-json', str(path)],
+                       check=True, timeout=30)
+        meminfo = folder / 'meminfo'
+        meminfo.write_text('MemTotal: 100 kB\nMemAvailable: 50 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n')
+        source = config['sources']['proc_memory']
+        source['command'] = [*source['command'][:-1], str(meminfo)]
+        source['scheduled']['exec_interval_secs'] = 1
+        parser = config['transforms']['proc_memory_json']
+        essential = config['transforms']['host_essential']
+        essential['inputs'] = ['proc_memory_json']
+        local = {'data_dir': str(folder), 'sources': {'proc_memory': source},
+                 'transforms': {'proc_memory_json': parser, 'host_essential': essential},
+                 'sinks': {'capture': {'type': 'console', 'inputs': ['host_essential'],
+                                       'encoding': {'codec': 'json'}}}}
+        path.write_text(json.dumps(local))
+        sample = subprocess.run(['timeout', '--kill-after=2s', '--signal=INT', '3s',
+                                 vector, '--config-json', str(path)],
+                                capture_output=True, text=True, timeout=10)
+        assert sample.returncode in (0, 124), 'Native procfs probe failed'
+        assert 'duplika_proc_memory_sample host=cloud.example.net' in sample.stderr
+        rows = {row['name']: row for row in map(json.loads, sample.stdout.splitlines())}
+        for name in ('memory_swap_used_bytes', 'memory_swap_total_bytes'):
+            assert rows[name]['gauge']['value'] == 0 and rows[name]['tags'] == target and rows[name]['dt']
 
 
 def check_aggregation(vector, config, native_dates=False):

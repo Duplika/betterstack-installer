@@ -100,13 +100,15 @@ def make_config(profile, token, ingest):
 
 PROC_MEMORY_COMMAND = ['/usr/bin/awk', r'''
 function emit(name, kind, value) {
-    printf "{\"name\":\"memory_%s\",\"%s\":{\"value\":%.0f}}\n", name, kind, value
+    if (count++) printf ","
+    printf "{\"name\":\"memory_%s\",\"%s\":{\"value\":%.0f}}", name, kind, value
 }
 $1 == "MemTotal:" && $2 ~ /^[0-9]+$/ && $3 == "kB" { total = $2 + 0 }
 $1 == "MemAvailable:" && $2 ~ /^[0-9]+$/ && $3 == "kB" { available = $2 + 0 }
 $1 == "SwapTotal:" && $2 ~ /^[0-9]+$/ && $3 == "kB" { swap_total = $2 + 0 }
 $1 == "SwapFree:" && $2 ~ /^[0-9]+$/ && $3 == "kB" { swap_free = $2 + 0 }
 END {
+    printf "["
     if (total > 0 && available != "" && available <= total) {
         emit("total_bytes", "gauge", total * 1024)
         emit("available_bytes", "gauge", available * 1024)
@@ -122,31 +124,48 @@ END {
         }
     }
     close("/proc/vmstat")
+    print "]"
 }
 ''', '/proc/meminfo']
 
 
-def proc_memory_config(result):
-    """Replace only the Linux memory reader in an essential observer graph."""
+def proc_memory_config(result, target):
+    """Replace the essential observer's memory reader without changing other inputs."""
     host = result['sources']['host']
-    if host['collectors'].count('memory') != 1 or 'proc_memory' in result['sources']:
-        raise RuntimeError('proc_memory:unexpected_host_collectors')
-    host['collectors'].remove('memory')
+    inputs = result['transforms']['host_format']['inputs']
+    if 'proc_memory' in result['sources']:
+        # Upgrade the rc55 reader in place.
+        inputs.remove('proc_memory_json')
+        result['tests'] = [test for test in result['tests']
+                           if test['name'] != 'Linux swap sample keeps the existing gauge and identity']
+    else:
+        if host['collectors'].count('memory') != 1:
+            raise RuntimeError('proc_memory:unexpected_host_collectors')
+        host['collectors'].remove('memory')
     result['sources']['proc_memory'] = {
         'type': 'exec', 'command': PROC_MEMORY_COMMAND, 'mode': 'scheduled',
         'scheduled': {'exec_interval_secs': host['scrape_interval_secs']},
         'include_stderr': False,
     }
+    source = """
+observed = .timestamp
+metrics = array!(parse_json!(string!(.message)))
+if length(metrics) < 4 { abort }
+tags = {"host": __HOST__, "server_ip": __IP__}
+rows = map_values(metrics) -> |item| {
+    row = object!(item)
+    row.dt = observed
+    row.tags = tags
+    row
+}
+log("duplika_proc_memory_sample host=" + string!(tags.host) +
+    " ip=" + string!(tags.server_ip) + " oom=" + to_string(length(rows) == 5),
+    level: "info", rate_limit_secs: 300)
+. = rows
+""".replace('__HOST__', json.dumps(target['host'])).replace('__IP__', json.dumps(target['server_ip']))
     result['transforms']['proc_memory_json'] = {
         'type': 'remap', 'inputs': ['proc_memory'], 'drop_on_error': True,
-        'source': 'sample = parse_json!(string!(.message))\nsample.timestamp = .timestamp\n. = sample',
+        'drop_on_abort': True, 'source': source,
     }
-    result['transforms']['host_format']['inputs'].append('proc_memory_json')
-    result['tests'].append({
-        'name': 'Linux swap sample keeps the existing gauge and identity',
-        'inputs': [{'insert_at': 'proc_memory_json', 'type': 'log', 'log_fields': {
-            'message': '{"name":"memory_swap_used_bytes","gauge":{"value":0}}'}}],
-        'outputs': [{'extract_from': 'host_essential', 'conditions': [{'type': 'vrl', 'source':
-            'assert_eq!(.name, "memory_swap_used_bytes")\nassert_eq!(.gauge.value, 0)\nassert!(exists(.tags.host))'}]}],
-    })
+    result['transforms']['host_essential']['inputs'].append('proc_memory_json')
     return result

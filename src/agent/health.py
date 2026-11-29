@@ -352,3 +352,28 @@ def reboot_metrics(observation, target, now):
         'name': 'duplika_reboot_recommended', 'gauge': {'value': value},
         'tags': {'host': target['host'], 'server_ip': target['server_ip'],
                  'status': state, 'reason': observation.get('reason', 'reboot_probe_unavailable')}}]
+
+
+def proc_memory_sample(target, since, runner=run):
+    """Read the most recent validated sample emitted by Vector in this boot."""
+    import datetime
+    import json
+    import re
+
+    pattern = ('duplika_proc_memory_sample host=' + re.escape(target['host'])
+               + ' ip=' + re.escape(target['server_ip']) + ' oom=(true|false)')
+    try:
+        result = runner(['journalctl', '-b', '-u', 'duplika-betterstack-cloudlinux.service',
+                         '--since', '@' + str(int(since)), '--no-pager', '-n', '1',
+                         '--output=json', '--grep', pattern])
+        if result.returncode:
+            return None
+        entry = json.loads(result.stdout)
+        match = re.search(pattern, entry['MESSAGE'])
+        stamp = int(entry['__REALTIME_TIMESTAMP']) / 1_000_000
+        if match and stamp >= since:
+            return {'last_sample_at': datetime.datetime.fromtimestamp(
+                stamp, datetime.timezone.utc).isoformat(), 'oom_counter_available': match[1] == 'true'}
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None

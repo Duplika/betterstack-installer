@@ -461,3 +461,18 @@ El lector usa `/proc/meminfo` y `/proc/vmstat` cada 60 segundos y conserva
 los nombres y las etiquetas de las métricas. El contador de OOM se emite
 cuando el usuario tiene acceso a vmstat. La transacción incluye la
 configuración y el servicio de Vector en su reversión.
+
+## 4.0.0-rc56
+
+En observadores esenciales revisados rc54 o rc55, `preflight` y `upgrade`
+seleccionan el lector de memoria según el acceso efectivo a `/proc/swaps`.
+`--proc-memory` permite seleccionarlo de forma explícita, incluso si rc56
+ya está instalado. El preflight distingue acceso denegado, swap en cero y
+contador OOM disponible. Un lector procfs instalado por rc55 se actualiza
+sin cambiar su cadencia ni sus métricas.
+
+La transacción exige una muestra local de Vector posterior al reinicio del
+servicio antes de guardar el nuevo baseline. La confirmación local se registra
+en el journal con la identidad del host, sin valores de memoria ni secretos, y
+`verify` muestra la última confirmación reciente y el estado del contador OOM.
+La recepción de métricas en Better Stack se confirma con una consulta externa.
