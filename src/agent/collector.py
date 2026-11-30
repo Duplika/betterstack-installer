@@ -26,7 +26,7 @@ ACCESS = re.compile(r'^\S+\s+\S+\s+\S+\s+\[[^\]]+\]\s+"(?P<method>[A-Z]+)\s+(?P<
 DOMAIN = re.compile(r'^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$')
 USER = re.compile(r'^[a-zA-Z0-9_-]{1,64}$')
 TEMPLATE_VERSION = 4
-COLLECTOR_RELEASE = '4.0.0-rc57'
+COLLECTOR_RELEASE = '4.0.0-rc58'
 
 
 SAMPLE_INTERVAL_SECONDS = 300
@@ -1059,8 +1059,40 @@ def query_pressure(profile, now):
 DAILY_LVE_RESOURCES = PRESSURE_RESOURCES + ('vmem',)
 DAILY_LVE_ZONE = dt.timezone(dt.timedelta(hours=-3))
 DAILY_LVE_TIMEOUT_SECONDS = 45
-DAILY_LVE_FAULT_THRESHOLD = 20
+DAILY_LVE_FAULT_THRESHOLD = 0
 DAILY_LVE_START_BUDGET_SECONDS = 8
+
+
+def reseller_summary(rows, keys):
+    if not isinstance(rows, list):
+        return None
+    summary = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            return None
+        name = row.get('name')
+        if not isinstance(name, str) or not USER.fullmatch(name) or name in summary:
+            return None
+        faults, limits = row.get('faults'), row.get('limits')
+        if not isinstance(faults, dict) or not isinstance(limits, dict):
+            return None
+        resources = {}
+        for key in keys:
+            if key not in faults or key not in limits:
+                continue
+            count, limit = faults[key], limits[key]
+            if isinstance(count, dict):
+                count = count.get('lve')
+            if isinstance(limit, dict):
+                limit = limit.get('lve')
+            if (type(count) not in (int, float) or not 0 <= count <= 1000000000 or int(count) != count
+                    or type(limit) not in (int, float) or not math.isfinite(limit) or limit < 0):
+                return None
+            resources[key] = {'faults': int(count), 'limit': limit}
+        if not resources:
+            return None
+        summary[name] = resources
+    return summary
 
 
 def daily_lve_rows(data):
@@ -1126,8 +1158,9 @@ def collect_daily_lve(out, state, profile, now):
         tool = statistics_executable()
         args = [tool, '--json', '--from', start.astimezone(dt.timezone.utc).strftime('%Y-%m-%d %H:%M'),
                 '--to', today.astimezone(dt.timezone.utc).strftime('%Y-%m-%d %H:%M'), '--limit=0', '--show', 'all']
-        rows, skipped = daily_lve_rows(json.loads(
-            command(args, timeout=DAILY_LVE_TIMEOUT_SECONDS, utc=True)))
+        statistics = json.loads(command(args, timeout=DAILY_LVE_TIMEOUT_SECONDS, utc=True))
+        rows, skipped = daily_lve_rows(statistics)
+        resellers = reseller_summary(statistics.get('resellers'), DAILY_LVE_RESOURCES)
         report_id = str(int(now * 1000000))
         report = dict(report_date=day, report_id=report_id, report_schema=1,
                       window_start=int(start.timestamp()), window_end=int(today.timestamp()))
@@ -1139,7 +1172,7 @@ def collect_daily_lve(out, state, profile, now):
                 published += 1
         out.log('account_resource_daily_complete', publisher='cloudlinux_observer', **report, account_count=published,
                 evaluated_account_count=len(rows), fault_threshold=DAILY_LVE_FAULT_THRESHOLD,
-                skipped_placeholders=skipped)
+                skipped_placeholders=skipped, **({'reseller_resources': resellers} if resellers is not None else {}))
         entry['day'] = day
         return 'available'
     except Exception as error:

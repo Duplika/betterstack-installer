@@ -30,19 +30,27 @@ class DailyLveTests(unittest.TestCase):
             self.assertEqual(collector.collect_daily_lve(self.output, self.state, self.profile, self.now + 60), 'available')
         run.assert_called_once_with(['/usr/sbin/cloudlinux-statistics', '--json', '--from', '2026-11-13 03:00',
                                      '--to', '2026-11-14 03:00', '--limit=0', '--show', 'all'], timeout=45, utc=True)
-        account, complete = self.output.log.call_args_list
+        _, _, account, complete = self.output.log.call_args_list
         self.assertEqual(account.args, ('account_resource_daily',))
         self.assertEqual(account.kwargs['resources']['cpu'], {'faults': 9, 'usage_average': 4.5})
         self.assertEqual(complete.args, ('account_resource_daily_complete',))
-        self.assertEqual(complete.kwargs['account_count'], 1)
+        self.assertEqual(complete.kwargs['account_count'], 3)
         self.assertEqual(complete.kwargs['evaluated_account_count'], 3)
-        self.assertEqual(complete.kwargs['fault_threshold'], 20)
+        self.assertEqual(complete.kwargs['fault_threshold'], 0)
         self.assertEqual(complete.kwargs['report_id'], account.kwargs['report_id'])
         self.assertEqual(complete.kwargs['skipped_placeholders'], 1)
 
+    def test_reseller_faults_include_exact_boundary_and_distinguish_missing_data(self):
+        row = {'name': 'example', 'faults': {'io': {'lve': 10}}, 'limits': {'io': {'lve': 1024}}}
+        self.assertEqual(collector.reseller_summary([row], ('io',)), {
+            'example': {'io': {'faults': 10, 'limit': 1024}}})
+        self.assertIsNone(collector.reseller_summary(None, ('io',)))
+        self.assertIsNone(collector.reseller_summary([row, row], ('io',)))
+        self.assertEqual(collector.reseller_summary([], ('io',)), {})
+
     def test_complete_report_with_no_published_accounts(self):
         with patch.object(collector, 'statistics_executable'), patch.object(
-                collector, 'command', return_value=json.dumps({'result': 'success', 'users': [self.row]})):
+                collector, 'command', return_value=json.dumps({'result': 'success', 'users': [dict(self.row, faults={'cpu': {'lve': 0}})]})):
             self.assertEqual(collector.collect_daily_lve(self.output, self.state, self.profile, self.now), 'available')
         self.output.log.assert_called_once()
         complete = self.output.log.call_args
