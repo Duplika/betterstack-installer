@@ -10,7 +10,7 @@ class MaintenanceTests(unittest.TestCase):
     def test_whm_reasons_and_invalid_responses(self):
         def probe(flag, meta=1, details=None):
             data = {'data': {'needs_reboot': flag, 'details': details}, 'metadata': {'result': meta}}
-            return health.whm_reboot(lambda args: CompletedProcess(args, 0, json.dumps(data), ''), str)
+            return health.whm_reboot(lambda args, timeout: CompletedProcess(args, 0, json.dumps(data), ''), str)
         result = probe(1, details={'kernel': {'boot_version': 'one'}, 'updates': {'systemd': 'two'}})
         self.assertEqual(result['reason'], 'whm_kernel_updates')
         self.assertEqual(result['packages'], ['systemd'])
@@ -23,7 +23,7 @@ class MaintenanceTests(unittest.TestCase):
             here = Path(tmp)
             clean = '[date] Pre Maintenance completed successfully\n[date] cPanel update completed\n'
             previous = here / 'update.100.log'
-            current = here / 'update.200.log'
+            current = here / 'update.12.34.200.log'
             previous.write_text(clean)
             current.write_text('[date] E [/usr/local/cpanel/scripts/update-packages] failed\n' + clean)
             (here / 'last').symlink_to(current.name)

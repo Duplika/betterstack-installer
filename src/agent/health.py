@@ -8,6 +8,7 @@ from capabilities import run, trusted_executable
 
 
 WHM = Path('/usr/local/cpanel/bin/whmapi1')
+UPDATE_NAME = re.compile(r'update(?:\.[0-9]+){1,3}\.log')
 UPDATE_LOGS = Path('/var/cpanel/updatelogs')
 
 
@@ -17,7 +18,7 @@ def whm_reboot(runner, finder):
         executable = finder(str(WHM))
         if not executable:
             return failed
-        proc = runner([executable, '--output=json', 'system_needs_reboot'])
+        proc = runner([executable, '--output=json', 'system_needs_reboot'], timeout=75)
         if proc.returncode:
             return failed
         response = json.loads(proc.stdout)
@@ -74,16 +75,17 @@ def cpanel_maintenance(directory, previous, now):
     result = {'status': 'unknown', 'last_success': previous.get('last_success')}
     try:
         path = (directory / 'last').resolve(strict=True)
-        if path.parent != directory or not re.fullmatch(r'update\.[0-9]+\.log', path.name) or not path.is_file():
+        if path.parent != directory or not UPDATE_NAME.fullmatch(path.name) or not path.is_file():
             raise ValueError('unexpected_update_log')
         result.update(maintenance_run(path), run=path.stem)
         if result['status'] == 'ok':
             result['last_success'] = result['at']
         elif result['last_success'] is None:
             # Bootstrap from recent completed runs after an installation or upgrade.
-            candidates = sorted(directory.glob('update.*.log'), reverse=True)
+            candidates = sorted((p for p in directory.glob('update.*.log') if UPDATE_NAME.fullmatch(p.name)),
+                                key=lambda p: p.lstat().st_mtime, reverse=True)
             for old in candidates[:5]:
-                if old != path and not old.is_symlink() and re.fullmatch(r'update\.[0-9]+\.log', old.name):
+                if old != path and not old.is_symlink() and UPDATE_NAME.fullmatch(old.name):
                     record = maintenance_run(old)
                     if record['status'] == 'ok':
                         result['last_success'] = record['at']
