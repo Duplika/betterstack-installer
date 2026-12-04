@@ -56,69 +56,22 @@ class ProbeTests(unittest.TestCase):
         with self.assertRaisesRegex(c.ProbeError,'unsafe_docroot'):c.validate_target(target)
 
 class MaintenanceTests(unittest.TestCase):
-    def test_reboot_logs_are_private_bounded_and_removed(self):
-        observed=[]
-        def runner(args):
-            folder=Path(next(arg.split('=',2)[2] for arg in args if arg.startswith('--setopt=logdir=')))
-            observed.append(folder)
-            self.assertEqual(folder.stat().st_mode & 0o777,0o700)
-            for option,name in (('cachedir','cache'),('persistdir','state')):
-                directory=Path(next(arg.split('=',2)[2] for arg in args if arg.startswith('--setopt='+option+'=')))
-                self.assertEqual(directory,folder.parent/name)
-                self.assertEqual(directory.stat().st_mode & 0o777,0o700)
-            (folder.parent/'cache'/'metadata_lock.pid').write_text('lock')
-            self.assertIn('--cacheonly',args)
-            self.assertIn('--setopt=logfilelevel=0',args)
-            self.assertIn('--setopt=log_size=64k',args)
-            self.assertIn('--setopt=log_rotate=1',args)
-            (folder/'dnf.log').write_text('private diagnostic')
-            return result('Core libraries updated: kernel',1)
-        answer=health.observe(runner,lambda name:'/usr/bin/needs-restarting' if name=='needs-restarting' else None)
-        self.assertEqual(answer['reboot_status'],'indicated')
-        self.assertTrue(observed)
-        self.assertFalse(observed[0].exists())
-        self.assertFalse(observed[0].parent.exists())
-        self.assertNotIn('private diagnostic',json.dumps(answer))
+    def test_cache_refresh_success_failure_missing_and_expiry(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'cache'
+            self.assertEqual(health.observe(path)['reboot_status'], 'unknown')
+            for status, flag in [('indicated', True), ('not_indicated', False), ('unknown', None)]:
+                result = dict(reboot_recommended=flag, reboot_status=status, reason='test_result')
+                with patch.object(health, 'whm_reboot', return_value=result) as probe:
+                    with patch.object(health.time, 'time', return_value=100):
+                        health.record_whm_reboot(path)
+                    self.assertEqual(health.observe(path, 7300), result)
+                    self.assertEqual(health.observe(path, 7301)['reason'], 'whm_cache_expired')
+                    self.assertEqual(health.observe(path, 99)['reboot_status'], 'unknown')
+                    probe.assert_called_once()
+            path.write_text('{')
+            self.assertEqual(health.observe(path)['reboot_status'], 'unknown')
 
-    def test_reboot_logs_are_removed_when_probe_raises(self):
-        observed=[]
-        def runner(args):
-            folder=Path(next(arg.split('=',2)[2] for arg in args if arg.startswith('--setopt=logdir=')))
-            observed.append(folder);(folder/'dnf.log').write_text('diagnostic')
-            raise c.ProbeError('timeout:needs-restarting')
-        answer=health.observe(runner,lambda name:'/usr/bin/needs-restarting' if name=='needs-restarting' else None)
-        self.assertEqual(answer['reason'],'reboot_probe_failed')
-        self.assertFalse(observed[0].exists())
-
-    def test_read_only_dnf_failure_is_not_misclassified_as_reboot(self):
-        answer=health.observe(lambda args:result('',1,'Config error: read-only filesystem'),
-            lambda name:'/usr/bin/needs-restarting' if name=='needs-restarting' else None)
-        self.assertEqual(answer['reboot_status'],'unknown')
-        self.assertEqual(answer['reason'],'reboot_probe_failed')
-
-    def test_three_reboot_states_and_no_kernelcare_calls(self):
-        for code,out,expected in ((0,'No core libraries updated',False),
-                                  (1,'Core libraries updated: kernel',True),
-                                  (2,'',None),(1,'',None),(0,'',None)):
-            with self.subTest(code=code,out=out):
-                def finder(name):
-                    self.assertEqual(name,'needs-restarting')
-                    return '/usr/bin/needs-restarting'
-                answer=health.observe(lambda args:result(out,code),finder)
-                self.assertIs(answer['reboot_recommended'],expected)
-                self.assertNotIn('kernelcare',answer)
-
-    def test_missing_probe_is_unknown(self):
-        answer=health.observe(lambda args:None,lambda name:None)
-        self.assertIsNone(answer['reboot_recommended'])
-        self.assertEqual(answer['reason'],'reboot_probe_unavailable')
-
-    def test_errors_with_stdout_are_not_reboot_recommendations(self):
-        for code in (0,1):
-            answer=health.observe(lambda args:result('partial output',code,'command error'),
-                lambda name:'/usr/bin/needs-restarting')
-            self.assertIsNone(answer['reboot_recommended'])
-            self.assertEqual(answer['reason'],'reboot_probe_failed')
 
 class CollectorTests(unittest.TestCase):
     def test_solo_no_lve_command_or_fake_zero(self):

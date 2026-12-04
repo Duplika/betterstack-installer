@@ -4,6 +4,7 @@ import json
 import os
 import re
 import tempfile
+import time
 from capabilities import run, trusted_executable
 
 
@@ -101,38 +102,38 @@ def cpanel_maintenance(directory, previous, now):
     return result
 
 
-def observe(runner=run, finder=trusted_executable):
-    if WHM.exists() or WHM.parent.parent.is_dir():
-        return whm_reboot(runner, finder)
-    result = {'reboot_recommended': None, 'reboot_status': 'unknown',
-              'reason': 'reboot_probe_unavailable'}
-    reboot = finder('needs-restarting')
-    if reboot:
+# /run is cleared at boot and read-only in the publishing service.
+REBOOT_FILE = Path('/run/duplika-betterstack-whm-reboot.json')
+
+
+def record_whm_reboot(path=REBOOT_FILE):
+    observation = whm_reboot(run, trusted_executable)
+    record = {'observed_at': int(time.time()), 'observation': observation}
+    with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
         try:
-            # DNF needs logs and a metadata lock even with --cacheonly.
-            # Isolate all auxiliary state; keep system DNF paths read-only.
-            with tempfile.TemporaryDirectory(prefix='duplika-reboot-', dir='/tmp') as folder:
-                root = Path(folder)
-                for name in ('logs', 'cache', 'state'):
-                    (root / name).mkdir(mode=0o700)
-                check = runner([reboot, '-r', '--cacheonly',
-                    '--setopt=logdir=' + str(root / 'logs'),
-                    '--setopt=cachedir=' + str(root / 'cache'),
-                    '--setopt=persistdir=' + str(root / 'state'),
-                    '--setopt=logfilelevel=0',
-                    '--setopt=log_size=64k', '--setopt=log_rotate=1'])
-            result['reboot_probe_exit_code'] = check.returncode
-            if check.returncode == 0 and check.stdout.strip() and not check.stderr.strip():
-                result.update(reboot_recommended=False, reboot_status='not_indicated', reason='needs_restarting_no_hint')
-            elif check.returncode == 1 and check.stdout.strip() and not check.stderr.strip():
-                # A maintenance recommendation, not an urgency classification.
-                result.update(reboot_recommended=True, reboot_status='indicated',
-                              reason='updates_since_boot')
-            else:
-                result.update(reason='reboot_probe_failed')
-        except Exception:
-            result.update(reason='reboot_probe_failed')
-    return result
+            json.dump(record, stream)
+            stream.flush()
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def observe(path=REBOOT_FILE, now=None):
+    unknown = {'reboot_recommended': None, 'reboot_status': 'unknown', 'reason': 'whm_cache_unavailable'}
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 16384:
+            return unknown
+        record = json.loads(path.read_bytes())
+        age = (time.time() if now is None else now) - record['observed_at']
+        if not 0 <= age <= 7200:
+            return dict(unknown, reason='whm_cache_expired')
+        result = record['observation']
+        if not isinstance(result, dict) or result.get('reboot_status') not in ('unknown', 'indicated', 'not_indicated'):
+            return unknown
+        return result
+    except (OSError, ValueError, KeyError, TypeError):
+        return unknown
 
 
 MAINTENANCE_SCHEMA = 4
@@ -476,3 +477,10 @@ def proc_memory_sample(target, since, runner=run):
     except (OSError, ValueError, KeyError, TypeError):
         pass
     return None
+
+
+if __name__ == '__main__':
+    import sys
+    if sys.argv[1:] != ['--record-whm-reboot']:
+        raise SystemExit(2)
+    record_whm_reboot()
