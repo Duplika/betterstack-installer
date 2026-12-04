@@ -1,0 +1,9 @@
+{
+  "identity.py": "3f4b477b504edbc1b5487b936fca969846a1ab499af8527b404de736e406122e",
+  "health.py": "00fa4f03ce2a8cdb179fd6e3ebbdc102d72662570e6efe80ff94a426bc7e4aa1",
+  "capabilities.py": "0de7ec6e1d0bb9e2105518949d70cce043e63355172bff5b39cada8225e60fdc",
+  "collector.py": "3503b56959c9725e7c258778680331bdddc0e16565acdaf8accaf6e3982279b7",
+  "storage.py": "aaf243c9ab50c4aba0b72782c1472d5ff92f552746054a6852084edeed683a90",
+  "identity_service_template": "[Unit]\nDescription=Duplika v4 hourly identity and maintenance observations\nAfter=network-online.target\n[Service]\nType=oneshot\nExecStart=__PYTHON__ -E -s -B /etc/duplika-betterstack-v4/identity.py --publish\nUMask=0077\nNice=15\nIOSchedulingClass=idle\nCPUQuota=10%\nMemoryMax=128M\nTimeoutStartSec=120\nNoNewPrivileges=true\nProtectSystem=strict\nProtectHome=true\nPrivateTmp=true\nReadWritePaths=/var/lib/duplika-betterstack-v4\n",
+  "duplika-betterstack-v4.timer": "60458e195d11e48cad4c910ec05c7578f47dc400b980fe32fee49ceb76edc820"
+}

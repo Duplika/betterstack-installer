@@ -1,39 +1,139 @@
 """Hourly maintenance observations; never patch, reboot or change services."""
 from pathlib import Path
+import json
+import os
+import re
 import tempfile
+import time
 from capabilities import run, trusted_executable
 
 
-def observe(runner=run, finder=trusted_executable):
-    result = {'reboot_recommended': None, 'reboot_status': 'unknown',
-              'reason': 'reboot_probe_unavailable'}
-    reboot = finder('needs-restarting')
-    if reboot:
-        try:
-            # DNF needs logs and a metadata lock even with --cacheonly.
-            # Isolate all auxiliary state; keep system DNF paths read-only.
-            with tempfile.TemporaryDirectory(prefix='duplika-reboot-', dir='/tmp') as folder:
-                root = Path(folder)
-                for name in ('logs', 'cache', 'state'):
-                    (root / name).mkdir(mode=0o700)
-                check = runner([reboot, '-r', '--cacheonly',
-                    '--setopt=logdir=' + str(root / 'logs'),
-                    '--setopt=cachedir=' + str(root / 'cache'),
-                    '--setopt=persistdir=' + str(root / 'state'),
-                    '--setopt=logfilelevel=0',
-                    '--setopt=log_size=64k', '--setopt=log_rotate=1'])
-            result['reboot_probe_exit_code'] = check.returncode
-            if check.returncode == 0 and check.stdout.strip() and not check.stderr.strip():
-                result.update(reboot_recommended=False, reboot_status='not_indicated', reason='needs_restarting_no_hint')
-            elif check.returncode == 1 and check.stdout.strip() and not check.stderr.strip():
-                # A maintenance recommendation, not an urgency classification.
-                result.update(reboot_recommended=True, reboot_status='indicated',
-                              reason='updates_since_boot')
-            else:
-                result.update(reason='reboot_probe_failed')
-        except Exception:
-            result.update(reason='reboot_probe_failed')
+WHM = Path('/usr/local/cpanel/bin/whmapi1')
+UPDATE_NAME = re.compile(r'update(?:\.[0-9]+){1,3}\.log')
+UPDATE_LOGS = Path('/var/cpanel/updatelogs')
+
+
+def whm_reboot(runner, finder):
+    failed = dict(reboot_recommended=None, reboot_status='unknown', reason='whm_probe_failed')
+    try:
+        executable = finder(str(WHM))
+        if not executable:
+            return failed
+        proc = runner([executable, '--output=json', 'system_needs_reboot'], timeout=75)
+        if proc.returncode:
+            return failed
+        response = json.loads(proc.stdout)
+        data = response['data']
+        flag = data['needs_reboot']
+        if response['metadata']['result'] != 1 or type(flag) is not int or flag not in (0, 1):
+            return failed
+        details = data.get('details') or {}
+        reasons = [k for k in ('kernel', 'updates', 'quotas') if details.get(k)]
+        if any(v for k, v in details.items() if k not in reasons):
+            reasons.append('other')
+        result = dict(reboot_recommended=bool(flag), reboot_status='indicated' if flag else 'not_indicated',
+                      reason=('whm_' + '_'.join(reasons or ['unspecified'])) if flag else 'whm_no_hint')
+        updates = details.get('updates')
+        if isinstance(updates, dict):
+            result['packages'] = sorted(k for k in updates if re.fullmatch(r'[a-zA-Z0-9_.+-]{1,80}', k))[:32]
+        return result
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError):
+        return failed
+
+
+def maintenance_run(path):
+    # A bounded scan must never certify a partial log as successful.
+    flags = set()
+    task = None
+    with path.open('rb') as stream:
+        stat = os.fstat(stream.fileno())
+        if stat.st_size > 32 * 1024 * 1024:
+            return {'status': 'unknown', 'at': int(stat.st_mtime)}
+        for raw in stream:
+            line = raw[:16384].decode('utf-8', errors='replace')
+            if re.match(r'^\[[^\]]+\]\s+(?:E\s|W\s+\[FATAL\])', line) or 'did not exit cleanly' in line:
+                flags.add('error')
+                match = re.search(r'(?:\[/usr/local/cpanel/scripts/|[“"]scripts/)([a-zA-Z0-9_-]{1,80})', line)
+                if match and not task:
+                    task = match[1]
+            if re.match(r'^\[[^\]]+\]\s+(?:Pre |Post )?Maintenance completed successfully\s*$', line, re.I):
+                flags.add('clean')
+            if re.match(r'^\[[^\]]+\]\s+(?:cPanel update completed|Completed all updates)\s*$', line):
+                flags.add('complete')
+        changed = stat.st_size != os.fstat(stream.fileno()).st_size
+    status = 'incomplete'
+    if 'error' in flags:
+        status = 'failed'
+    elif not changed and {'clean', 'complete'} <= flags:
+        status = 'ok'
+    result = {'status': status, 'at': int(stat.st_mtime)}
+    if task:
+        result['task'] = task
     return result
+
+
+def cpanel_maintenance(directory, previous, now):
+    result = {'status': 'unknown', 'last_success': previous.get('last_success')}
+    try:
+        path = (directory / 'last').resolve(strict=True)
+        if path.parent != directory or not UPDATE_NAME.fullmatch(path.name) or not path.is_file():
+            raise ValueError('unexpected_update_log')
+        result.update(maintenance_run(path), run=path.stem)
+        if result['status'] == 'ok':
+            result['last_success'] = result['at']
+        elif result['last_success'] is None:
+            # Bootstrap from recent completed runs after an installation or upgrade.
+            candidates = sorted((p for p in directory.glob('update.*.log') if UPDATE_NAME.fullmatch(p.name)),
+                                key=lambda p: p.lstat().st_mtime, reverse=True)
+            for old in candidates[:5]:
+                if old != path and not old.is_symlink() and UPDATE_NAME.fullmatch(old.name):
+                    record = maintenance_run(old)
+                    if record['status'] == 'ok':
+                        result['last_success'] = record['at']
+                        break
+    except (OSError, ValueError, RuntimeError):
+        pass
+    first_seen = previous.get('maintenance_first_seen') or int(now)
+    result['first_seen'] = first_seen
+    stamp = result['last_success'] or first_seen
+    result['success_overdue'] = now - stamp > 36 * 3600
+    if result['last_success'] is None and not result['success_overdue']:
+        result['success_overdue'] = None
+    return result
+
+
+# /run is cleared at boot and read-only in the publishing service.
+REBOOT_FILE = Path('/run/duplika-betterstack-whm-reboot.json')
+
+
+def record_whm_reboot(path=REBOOT_FILE):
+    observation = whm_reboot(run, trusted_executable)
+    record = {'observed_at': int(time.time()), 'observation': observation}
+    with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            json.dump(record, stream)
+            stream.flush()
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def observe(path=REBOOT_FILE, now=None):
+    unknown = {'reboot_recommended': None, 'reboot_status': 'unknown', 'reason': 'whm_cache_unavailable'}
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 16384:
+            return unknown
+        record = json.loads(path.read_bytes())
+        age = (time.time() if now is None else now) - record['observed_at']
+        if not 0 <= age <= 7200:
+            return dict(unknown, reason='whm_cache_expired')
+        result = record['observation']
+        if not isinstance(result, dict) or result.get('reboot_status') not in ('unknown', 'indicated', 'not_indicated'):
+            return unknown
+        return result
+    except (OSError, ValueError, KeyError, TypeError):
+        return unknown
 
 
 MAINTENANCE_SCHEMA = 4
@@ -377,3 +477,10 @@ def proc_memory_sample(target, since, runner=run):
     except (OSError, ValueError, KeyError, TypeError):
         pass
     return None
+
+
+if __name__ == '__main__':
+    import sys
+    if sys.argv[1:] != ['--record-whm-reboot']:
+        raise SystemExit(2)
+    record_whm_reboot()
