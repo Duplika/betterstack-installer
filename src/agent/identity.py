@@ -379,6 +379,8 @@ def status(publish=False, quiet=False):
         except OSError:
             event['mount_flags_status'] = 'unavailable'
     old = json.loads(read(STATE / 'last-send.json')) if (STATE / 'last-send.json').exists() else {}
+    if health.WHM.parent.parent.is_dir():
+        event['cpanel_maintenance'] = health.cpanel_maintenance(health.UPDATE_LOGS, old, time.time())
     event['host_inventory'] = host_inventory(meta['capabilities'], publish and not drift, old.get('host_inventory_at', ''))
     digest = hashlib.sha256(canonical(hashes)).hexdigest()
     stable = {key: value for key, value in event.items() if key != 'dt'}
@@ -401,10 +403,28 @@ def status(publish=False, quiet=False):
             atomic(receipt, {'checked_at': ls_record['checked_at']})
     if publish and due:
         reboot_rows = health.reboot_metrics(maintenance, meta['target'], time.time())
+        if 'cpanel_maintenance' in event:
+            record = event['cpanel_maintenance']
+            tags = {key: meta['target'][key] for key in ('host', 'server_ip')}
+            reboot_rows.append({'dt': event['dt'], 'name': 'duplika_cpanel_maintenance_state',
+                'gauge': {'value': {'ok': 0, 'failed': 1, 'incomplete': 2}.get(record['status'], -1)},
+                'tags': dict(tags, status=record['status'])})
+            overdue = record['success_overdue']
+            reboot_rows.append({'dt': event['dt'], 'name': 'duplika_cpanel_maintenance_overdue',
+                'gauge': {'value': -1 if overdue is None else int(overdue)}, 'tags': tags})
         if reboot_rows:
             send(uri + 'metrics', token, reboot_rows)
+        failed_run = old.get('maintenance_failed_run')
+        record = event.get('cpanel_maintenance', {})
+        if record.get('status') == 'failed' and failed_run != record['run']:
+            failed_run = record['run']
+            send(uri, token, {'dt': datetime.datetime.fromtimestamp(record['at'], datetime.timezone.utc).isoformat(),
+                'event_kind': 'cpanel_maintenance_failed', 'host': meta['target']['host'],
+                'run': failed_run, 'task': record.get('task')})
         send(uri, token, event)
         atomic(STATE / 'last-send.json', {'integrity_digest': digest,
+               'last_success': record.get('last_success'), 'maintenance_failed_run': failed_run,
+               'maintenance_first_seen': record.get('first_seen'),
                'status_digest': status_digest, 'host_inventory_at': event['host_inventory']['observed_at'],
                'inventory_at': time.time() if event.get('inventory_daily') else old.get('inventory_at', 0)})
     if not publish and not quiet:
