@@ -45,12 +45,29 @@ def maintenance_run(path):
     # A bounded scan must never certify a partial log as successful.
     flags = set()
     task = None
+    quota_accounts = set()
+    quota_cleanup = False
     with path.open('rb') as stream:
         stat = os.fstat(stream.fileno())
         if stat.st_size > 32 * 1024 * 1024:
             return {'status': 'unknown', 'at': int(stat.st_mtime)}
         for raw in stream:
             line = raw[:16384].decode('utf-8', errors='replace')
+            # Only the explicit account cache EDQUOT and its own cleanup summary
+            # are recoverable. A separate error in the same run still wins.
+            nested = re.match(r'^\[[^\]]+\]\s+\[/usr/local/cpanel/scripts/updatenow\]\s+\[\d+\]\s+(?:([WEF])\s+)?(.*)', line)
+            if nested:
+                severity, message = nested.groups()
+                quota = re.fullmatch(r'Could not generate new API permissions cache file for [“"]([a-zA-Z0-9_-]{1,32})[”"] because .*\bdisk quota exceeded[”".\s]*', message, re.I)
+                if severity in (None, 'W') and quota:
+                    quota_accounts.add(quota[1])
+                elif severity in ('E', 'F') or re.match(r'(?:Could not|Failed to|Unable to)\b', message, re.I):
+                    flags.add('error')
+            if re.fullmatch(r'\[[^\]]+\]\s+\[/usr/local/cpanel/scripts/updatenow\]\s+The [“"]/usr/local/cpanel/scripts/updatenow[”"] command failed with exit code 1\.\s*', line):
+                quota_cleanup = bool(quota_accounts)
+            if quota_cleanup and re.fullmatch(r'\[[^\]]+\] E Post-sync cleanup has ended, however it did not exit cleanly\. Please check the logs for an indication of what happened\s*', line):
+                quota_cleanup = False
+                continue
             if re.match(r'^\[[^\]]+\]\s+(?:E\s|W\s+\[FATAL\])', line) or 'did not exit cleanly' in line:
                 flags.add('error')
                 match = re.search(r'(?:\[/usr/local/cpanel/scripts/|[“"]scripts/)([a-zA-Z0-9_-]{1,80})', line)
@@ -67,6 +84,8 @@ def maintenance_run(path):
     elif not changed and {'clean', 'complete'} <= flags:
         status = 'ok'
     result = {'status': status, 'at': int(stat.st_mtime)}
+    if quota_accounts:
+        result['quota_accounts'] = sorted(quota_accounts)
     if task:
         result['task'] = task
     return result

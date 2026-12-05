@@ -416,6 +416,13 @@ def status(publish=False, quiet=False):
             send(uri + 'metrics', token, reboot_rows)
         failed_run = old.get('maintenance_failed_run')
         record = event.get('cpanel_maintenance', {})
+        quota_notice = old.get('maintenance_quota_notice')
+        accounts = record.get('quota_accounts')
+        if accounts and quota_notice != [record['run'], accounts]:
+            quota_notice = [record['run'], accounts]
+            send(uri, token, {'dt': datetime.datetime.fromtimestamp(record['at'], datetime.timezone.utc).isoformat(),
+                'event_kind': 'cpanel_maintenance_account_quota', 'host': meta['target']['host'],
+                'run': record['run'], 'accounts': accounts})
         if record.get('status') == 'failed' and failed_run != record['run']:
             failed_run = record['run']
             send(uri, token, {'dt': datetime.datetime.fromtimestamp(record['at'], datetime.timezone.utc).isoformat(),
@@ -424,7 +431,7 @@ def status(publish=False, quiet=False):
         send(uri, token, event)
         atomic(STATE / 'last-send.json', {'integrity_digest': digest,
                'last_success': record.get('last_success'), 'maintenance_failed_run': failed_run,
-               'maintenance_first_seen': record.get('first_seen'),
+               'maintenance_first_seen': record.get('first_seen'), 'maintenance_quota_notice': quota_notice,
                'status_digest': status_digest, 'host_inventory_at': event['host_inventory']['observed_at'],
                'inventory_at': time.time() if event.get('inventory_daily') else old.get('inventory_at', 0)})
     if not publish and not quiet:

@@ -40,3 +40,32 @@ class MaintenanceTests(unittest.TestCase):
             result = health.cpanel_maintenance(Path(tmp), {'maintenance_first_seen': 100}, 140000)
             self.assertEqual(result['status'], 'unknown')
             self.assertTrue(result['success_overdue'])
+
+    def test_account_quota_is_local_only_for_a_completed_run(self):
+        prefix = '[date]   [/usr/local/cpanel/scripts/updatenow] '
+        quota = prefix + '[123] Could not generate new API permissions cache file for “example” because disk quota exceeded.\n'
+        cleanup = '[date] E Post-sync cleanup has ended, however it did not exit cleanly. Please check the logs for an indication of what happened\n'
+        wrapper = prefix + 'The “/usr/local/cpanel/scripts/updatenow” command failed with exit code 1.\n'
+        complete = '[date] Post Maintenance completed successfully\n[date] Completed all updates\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            path = directory / 'update.123.log'
+            (directory / 'last').symlink_to(path.name)
+            for body, expected in [
+                (quota + wrapper + cleanup + complete, 'ok'),
+                (quota + wrapper + cleanup, 'incomplete'),
+                (wrapper + cleanup + complete, 'failed'),
+                (quota.replace('disk quota exceeded', 'permission denied') + cleanup + complete, 'failed'),
+                (quota + cleanup + '[date] E [/usr/local/cpanel/scripts/update-packages] failed\n' + complete, 'failed'),
+                (quota + prefix + '[123] E Another script failed\n' + cleanup + complete, 'failed'),
+            ]:
+                with self.subTest(expected=expected, body=body):
+                    path.write_text(body)
+                    now = path.stat().st_mtime
+                    result = health.cpanel_maintenance(directory, {'last_success': now - 40 * 3600}, now)
+                    self.assertEqual(result['status'], expected)
+                    self.assertEqual(result['success_overdue'], expected != 'ok')
+                    if expected == 'ok':
+                        self.assertEqual(result['quota_accounts'], ['example'])
+                    if 'update-packages' in body:
+                        self.assertEqual(result['task'], 'update-packages')
