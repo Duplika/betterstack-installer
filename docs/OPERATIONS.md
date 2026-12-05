@@ -46,6 +46,17 @@ No borrar/recrear fuentes para limpiar historial: cambiaría credenciales y refe
 
 # Operación
 
+## RAM y swap desde node_exporter
+
+Usar rc63 o posterior: rc62 no reconoce la unidad de identidad introducida en rc61.
+En un observer esencial con memoria recolectada por awk, ejecutar primero
+`preflight --node-exporter-memory` y luego `upgrade --node-exporter-memory`.
+Esta migración requiere un node_exporter existente en 127.0.0.1:9100 y el
+contador OOM disponible para el observer. Vector consulta sólo meminfo y
+conserva los nombres y etiquetas de RAM/swap. El observer publica OOM.
+La migración usa la transacción existente y no cambia permisos del sistema,
+el exportador ni el destino de ingesta.
+
 ## Aceptación
 
 1. Preflight real del servidor y destino correcto.

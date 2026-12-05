@@ -772,6 +772,8 @@ def validate_v4_upgrade(target, caps):
     reviewed_versions['4.0.0-rc46'] = 'upgrade_rc46.json'
     reviewed_versions['4.0.0-rc47'] = 'upgrade_rc47.json'
     reviewed_versions['4.0.0-rc60'] = 'upgrade_rc60.json'
+    reviewed_versions['4.0.0-rc61'] = 'upgrade_rc61.json'
+    reviewed_versions['4.0.0-rc62'] = 'upgrade_rc62.json'
     reviewed_versions['4.0.0-rc59'] = 'upgrade_rc59.json'
     reviewed_versions['4.0.0-rc58'] = 'upgrade_rc58.json'
     reviewed_versions['4.0.0-rc57'] = 'upgrade_rc57.json'
@@ -804,6 +806,7 @@ def validate_v4_upgrade(target, caps):
     had_storage = previous in ('4.0.0-rc15', '4.0.0-rc17', '4.0.0-rc18', '4.0.0-rc19', '4.0.0-rc20', '4.0.0-rc21', '4.0.0-rc22', '4.0.0-rc23', '4.0.0-rc24', '4.0.0-rc26', '4.0.0-rc27')
     had_storage = had_storage or previous in ('4.0.0-rc28', '4.0.0-rc29', '4.0.0-rc30', '4.0.0-rc31', '4.0.0-rc32', '4.0.0-rc33', '4.0.0-rc34', '4.0.0-rc36', '4.0.0-rc37', '4.0.0-rc38', '4.0.0-rc39', '4.0.0-rc40', '4.0.0-rc41', '4.0.0-rc42', '4.0.0-rc43')
     had_storage = had_storage or previous in ('4.0.0-rc44', '4.0.0-rc45', '4.0.0-rc46', '4.0.0-rc47', '4.0.0-rc48', '4.0.0-rc49', '4.0.0-rc50', '4.0.0-rc51', '4.0.0-rc52', '4.0.0-rc53', '4.0.0-rc54', '4.0.0-rc55', '4.0.0-rc56', '4.0.0-rc57', '4.0.0-rc58', '4.0.0-rc59', '4.0.0-rc60')
+    had_storage = had_storage or previous in ('4.0.0-rc61', '4.0.0-rc62')
     if had_storage:
         expected += storage_paths()
     if (old.get('pipeline_variant') != 'observer-v4' or old.get('configuration_schema') != SCHEMA
@@ -990,7 +993,7 @@ PROC_MEMORY_METRICS = {'memory_total_bytes', 'memory_available_bytes',
 
 def eligible_memory_observer(meta):
     return (meta.get('pipeline_variant') == 'observer-v4'
-            and meta.get('agent_version') in ('4.0.0-rc54', '4.0.0-rc55', '4.0.0-rc56', '4.0.0-rc57', '4.0.0-rc58', '4.0.0-rc59', '4.0.0-rc60', VERSION)
+            and meta.get('agent_version') in ('4.0.0-rc54', '4.0.0-rc55', '4.0.0-rc56', '4.0.0-rc57', '4.0.0-rc58', '4.0.0-rc59', '4.0.0-rc60', '4.0.0-rc61', '4.0.0-rc62', VERSION)
             and bool(meta.get('migration_review', {}).get('base_monitoring')))
 
 
@@ -999,6 +1002,11 @@ def proc_memory_plan(old, explicit=False):
     if not eligible_memory_observer(old):
         raise RuntimeError('proc_memory:requires_reviewed_essential_observer')
     original = load(old['config_path'])
+    if original['sources'].get('memory_exporter', {}).get('type') == 'prometheus_scrape':
+        if explicit:
+            raise RuntimeError('proc_memory:exporter_already_active')
+        return None, {'memory_source': 'node_exporter', 'memory_reason': 'already_active',
+                      'oom_counter_source': 'observer'}
     existing_reader = 'proc_memory' in original['sources']
     if (old['agent_version'] == VERSION
             and 'proc_memory_json' in original['transforms']['host_essential']['inputs']):
@@ -1048,6 +1056,42 @@ except PermissionError:
                       'oom_counter_source': 'observer' if observer_oom else 'vector' if vector_oom else 'unavailable'}
 
 
+def exporter_memory_plan(old):
+    import math
+    import collector
+    import exporter_memory
+
+    if not eligible_memory_observer(old):
+        raise RuntimeError('exporter_memory:requires_reviewed_essential_observer')
+    original = load(old['config_path'])
+    if original['sources'].get('memory_exporter', {}).get('type') == 'prometheus_scrape':
+        return None, {'memory_source': 'node_exporter', 'memory_reason': 'already_active',
+                      'oom_counter_source': 'observer'}
+    if 'proc_memory' not in original['sources']:
+        raise RuntimeError('exporter_memory:no_awk_source_to_migrate')
+    if collector.read_oom_kill() is None:
+        raise RuntimeError('exporter_memory:observer_oom_unavailable')
+    response = execute(['runuser', '-u', 'duplikaobs', '--', '/usr/bin/curl',
+                        '--noproxy', '*', '-fsSG', '--max-time', '5', '--data-urlencode',
+                        'collect[]=meminfo', 'http://127.0.0.1:9100/metrics'], timeout=10)
+    values = {}
+    for line in response.stdout.splitlines():
+        fields = line.split()
+        if len(fields) >= 2 and fields[0] in exporter_memory.METRICS:
+            values[exporter_memory.METRICS[fields[0]]] = float(fields[1])
+    if (len(values) != len(exporter_memory.METRICS)
+            or not all(math.isfinite(value) and value >= 0 for value in values.values())
+            or not 0 < values['memory_total_bytes']
+            or values['memory_available_bytes'] > values['memory_total_bytes']
+            or values['swap_free'] > values['memory_swap_total_bytes']):
+        raise RuntimeError('exporter_memory:invalid_local_sample')
+    proposed = exporter_memory.prepare(original, observer_oom=True)
+    context_cleanup.validate(proposed, old['vector_binary'], execute, isolate_data=True)
+    return proposed, {'memory_source': 'node_exporter', 'memory_reason': 'explicit_selection',
+                      'swap_configured': values['memory_swap_total_bytes'] > 0,
+                      'oom_counter_source': 'observer'}
+
+
 def wait_proc_memory_sample(target, since):
     deadline = time.monotonic() + 80
     while time.monotonic() < deadline:
@@ -1072,7 +1116,7 @@ def upgrade_v4(target, caps, dedicated_host=False, memory_config=None, observer_
     refresh_observer = old['agent_version'] in ('4.0.0-rc6', '4.0.0-rc7', '4.0.0-rc10', '4.0.0-rc12', '4.0.0-rc13', '4.0.0-rc15', '4.0.0-rc17', '4.0.0-rc18', '4.0.0-rc19', '4.0.0-rc20', '4.0.0-rc21', '4.0.0-rc22', '4.0.0-rc23', '4.0.0-rc24', '4.0.0-rc26', '4.0.0-rc27')
     refresh_observer = refresh_observer or old['agent_version'] in ('4.0.0-rc28', '4.0.0-rc29', '4.0.0-rc30', '4.0.0-rc31', '4.0.0-rc32', '4.0.0-rc33', '4.0.0-rc34', '4.0.0-rc36', '4.0.0-rc37', '4.0.0-rc38', '4.0.0-rc39', '4.0.0-rc40', '4.0.0-rc41', '4.0.0-rc42', '4.0.0-rc43')
     refresh_observer = refresh_observer or old['agent_version'] in ('4.0.0-rc44', '4.0.0-rc45', '4.0.0-rc46', '4.0.0-rc47', '4.0.0-rc48', '4.0.0-rc49', '4.0.0-rc50', '4.0.0-rc51', '4.0.0-rc52', '4.0.0-rc53', '4.0.0-rc54', '4.0.0-rc55', '4.0.0-rc56', '4.0.0-rc57', '4.0.0-rc58', '4.0.0-rc59', '4.0.0-rc60')
-    refresh_observer = refresh_observer or observer_oom
+    refresh_observer = refresh_observer or old['agent_version'] in ('4.0.0-rc61', '4.0.0-rc62') or observer_oom
     if dedicated_host and (not refresh_observer or cron is not None):
         raise RuntimeError('dedicated:incompatible_publisher_or_observer')
     if not refresh_observer:
@@ -1342,6 +1386,8 @@ def main():
     p.add_argument('--deduplicate-filesystems', action='store_true', help='Consolidar capacidad equivalente de montajes del perfil mínimo')
     p.add_argument('--proc-memory', action='store_true',
                    help='Recolectar memoria y swap desde procfs en un observer esencial revisado')
+    p.add_argument('--node-exporter-memory', action='store_true',
+                   help='Migrar RAM/swap de awk a un node_exporter local existente')
     p.add_argument('--dedicated-host', action='store_true', help='Actualizar un observer esencial para recolectar sólo métricas del servidor')
     p.add_argument('--base-monitoring', action='store_true', help='Instalar o migrar a la base esencial común con CPU agregada')
     p.add_argument('--minimal-host', action='store_true', help='Retirar lectores de logs de transportes heredados revisados; conservar métricas esenciales')
@@ -1350,11 +1396,12 @@ def main():
     p.add_argument('--minutes', type=int, default=30)
     p.add_argument('--readers', nargs='+', choices=['access', 'lve', 'processes', 'wordpress'])
     args = p.parse_args()
-    if args.proc_memory and (args.operation not in ('preflight', 'upgrade') or any((
+    if (args.proc_memory or args.node_exporter_memory) and (args.operation not in ('preflight', 'upgrade')
+            or (args.proc_memory and args.node_exporter_memory) or any((
             args.dedicated_host, args.deduplicate_filesystems, args.base_monitoring, args.minimal_host,
             args.essential_monitoring, args.aggregate_errors, args.simplify_context,
             args.recover_bootstrap, args.recover_partial))):
-        p.error('--proc-memory requiere preflight o upgrade sin otras migraciones')
+        p.error('La selección de memoria requiere preflight o upgrade sin otras migraciones')
     if args.dedicated_host and (args.operation not in ('preflight', 'upgrade') or any((
             args.base_monitoring, args.minimal_host, args.essential_monitoring, args.aggregate_errors,
             args.simplify_context, args.recover_bootstrap, args.recover_partial))):
@@ -1428,16 +1475,17 @@ def main():
         args.dedicated_host, args.deduplicate_filesystems, args.base_monitoring, args.minimal_host,
         args.essential_monitoring, args.aggregate_errors, args.simplify_context,
         args.recover_bootstrap, args.recover_partial)))
-    if memory_operation and ((BASE / 'complete').exists() or args.proc_memory):
+    if memory_operation and ((BASE / 'complete').exists() or args.proc_memory or args.node_exporter_memory):
         meta = load(BASE / 'manifest.json')
-        if args.proc_memory or eligible_memory_observer(meta):
+        if args.proc_memory or args.node_exporter_memory or eligible_memory_observer(meta):
             if meta['agent_version'] == VERSION:
                 validate_current(target, caps)
             else:
                 validate_v4_upgrade(target, caps)
                 identity.status(quiet=True)
                 external_lve_cron(target, caps)
-            proposed, memory = proc_memory_plan(meta, explicit=args.proc_memory)
+            proposed, memory = (exporter_memory_plan(meta) if args.node_exporter_memory
+                                else proc_memory_plan(meta, explicit=args.proc_memory))
             changes = args.operation == 'upgrade' and (
                 proposed is not None or meta['agent_version'] != VERSION)
             if changes:

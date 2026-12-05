@@ -6,7 +6,7 @@ import re
 import shutil
 import subprocess
 
-VERSION = '4.0.0-rc61'
+VERSION = '4.0.0-rc63'
 SCHEMA = 1
 MAX_OUTPUT = 8 * 1024 * 1024
 
