@@ -48,6 +48,7 @@ No borrar/recrear fuentes para limpiar historial: cambiaría credenciales y refe
 
 ## RAM y swap desde node_exporter
 
+Usar rc63 o posterior: rc62 no reconoce la unidad de identidad introducida en rc61.
 En un observer esencial con memoria recolectada por awk, ejecutar primero
 `preflight --node-exporter-memory` y luego `upgrade --node-exporter-memory`.
 Esta migración requiere un node_exporter existente en 127.0.0.1:9100 y el
