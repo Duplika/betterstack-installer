@@ -65,6 +65,10 @@ def maintenance_run(path):
                     flags.add('error')
             if re.fullmatch(r'\[[^\]]+\]\s+\[/usr/local/cpanel/scripts/updatenow\]\s+The [“"]/usr/local/cpanel/scripts/updatenow[”"] command failed with exit code 1\.\s*', line):
                 quota_cleanup = bool(quota_accounts)
+            failed_task = re.match(r'^\[[^\]]+\]\s+W Failed to perform ([a-zA-Z0-9_-]{1,80})\s*$', line)
+            if failed_task:
+                flags.add('error')
+                task = task or failed_task[1]
             if quota_cleanup and re.fullmatch(r'\[[^\]]+\] E Post-sync cleanup has ended, however it did not exit cleanly\. Please check the logs for an indication of what happened\s*', line):
                 quota_cleanup = False
                 continue

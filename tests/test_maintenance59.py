@@ -56,6 +56,7 @@ class MaintenanceTests(unittest.TestCase):
                 (quota + wrapper + cleanup, 'incomplete'),
                 (wrapper + cleanup + complete, 'failed'),
                 (quota.replace('disk quota exceeded', 'permission denied') + cleanup + complete, 'failed'),
+                (quota + wrapper + '[date] W Failed to perform repair_roundcube_sqlite_17\n' + cleanup + complete, 'failed'),
                 (quota + cleanup + '[date] E [/usr/local/cpanel/scripts/update-packages] failed\n' + complete, 'failed'),
                 (quota + prefix + '[123] E Another script failed\n' + cleanup + complete, 'failed'),
             ]:
