@@ -26,7 +26,7 @@ ACCESS = re.compile(r'^\S+\s+\S+\s+\S+\s+\[[^\]]+\]\s+"(?P<method>[A-Z]+)\s+(?P<
 DOMAIN = re.compile(r'^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$')
 USER = re.compile(r'^[a-zA-Z0-9_-]{1,64}$')
 TEMPLATE_VERSION = 4
-COLLECTOR_RELEASE = '4.0.0-rc63'
+COLLECTOR_RELEASE = '4.0.0-rc64'
 
 
 SAMPLE_INTERVAL_SECONDS = 300
@@ -1285,11 +1285,34 @@ def main_essential(profile, state, out, started):
                      accounts=len(accounts), domains=len(domains))
 
 
+def read_swap(path=Path('/proc/meminfo')):
+    fields = {}
+    for line in path.read_text().splitlines():
+        key, _, rest = line.partition(':')
+        if key in ('SwapTotal', 'SwapFree'):
+            parts = rest.split()
+            if len(parts) != 2 or parts[1] != 'kB' or not parts[0].isascii() or not parts[0].isdigit():
+                raise ValueError('invalid_swap_field')
+            fields[key] = int(parts[0]) * 1024
+    if len(fields) != 2 or fields['SwapFree'] > fields['SwapTotal']:
+        raise ValueError('invalid_swap_sample')
+    return fields['SwapTotal'], fields['SwapTotal'] - fields['SwapFree']
+
+
 def main_dedicated(profile, state, out, started):
     now = time.time()
     components = dict.fromkeys(('processes', 'lve', 'access', 'wordpress', 'kernel', 'errors'), 'disabled')
     if profile.get('disk_io_observer'):
         components['disk_io'] = collect_disk_io(out, state, now, state['boot_id'], profile.get('disk_io_generation'))
+    if profile.get('swap_counter_observer'):
+        try:
+            total, used = read_swap()
+        except (OSError, ValueError):
+            components['swap'] = 'failed'
+        else:
+            out.metric('memory_swap_total_bytes', total)
+            out.metric('memory_swap_used_bytes', used)
+            components['swap'] = 'available'
     finish_essential(out, state, started, now, components, None, 'dedicated-host-v1')
 
 

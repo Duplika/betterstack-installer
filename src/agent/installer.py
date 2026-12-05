@@ -773,6 +773,7 @@ def validate_v4_upgrade(target, caps):
     reviewed_versions['4.0.0-rc47'] = 'upgrade_rc47.json'
     reviewed_versions['4.0.0-rc60'] = 'upgrade_rc60.json'
     reviewed_versions['4.0.0-rc61'] = 'upgrade_rc61.json'
+    reviewed_versions['4.0.0-rc63'] = 'upgrade_rc63.json'
     reviewed_versions['4.0.0-rc62'] = 'upgrade_rc62.json'
     reviewed_versions['4.0.0-rc59'] = 'upgrade_rc59.json'
     reviewed_versions['4.0.0-rc58'] = 'upgrade_rc58.json'
@@ -806,7 +807,7 @@ def validate_v4_upgrade(target, caps):
     had_storage = previous in ('4.0.0-rc15', '4.0.0-rc17', '4.0.0-rc18', '4.0.0-rc19', '4.0.0-rc20', '4.0.0-rc21', '4.0.0-rc22', '4.0.0-rc23', '4.0.0-rc24', '4.0.0-rc26', '4.0.0-rc27')
     had_storage = had_storage or previous in ('4.0.0-rc28', '4.0.0-rc29', '4.0.0-rc30', '4.0.0-rc31', '4.0.0-rc32', '4.0.0-rc33', '4.0.0-rc34', '4.0.0-rc36', '4.0.0-rc37', '4.0.0-rc38', '4.0.0-rc39', '4.0.0-rc40', '4.0.0-rc41', '4.0.0-rc42', '4.0.0-rc43')
     had_storage = had_storage or previous in ('4.0.0-rc44', '4.0.0-rc45', '4.0.0-rc46', '4.0.0-rc47', '4.0.0-rc48', '4.0.0-rc49', '4.0.0-rc50', '4.0.0-rc51', '4.0.0-rc52', '4.0.0-rc53', '4.0.0-rc54', '4.0.0-rc55', '4.0.0-rc56', '4.0.0-rc57', '4.0.0-rc58', '4.0.0-rc59', '4.0.0-rc60')
-    had_storage = had_storage or previous in ('4.0.0-rc61', '4.0.0-rc62')
+    had_storage = had_storage or previous in ('4.0.0-rc61', '4.0.0-rc62', '4.0.0-rc63')
     if had_storage:
         expected += storage_paths()
     if (old.get('pipeline_variant') != 'observer-v4' or old.get('configuration_schema') != SCHEMA
@@ -993,7 +994,7 @@ PROC_MEMORY_METRICS = {'memory_total_bytes', 'memory_available_bytes',
 
 def eligible_memory_observer(meta):
     return (meta.get('pipeline_variant') == 'observer-v4'
-            and meta.get('agent_version') in ('4.0.0-rc54', '4.0.0-rc55', '4.0.0-rc56', '4.0.0-rc57', '4.0.0-rc58', '4.0.0-rc59', '4.0.0-rc60', '4.0.0-rc61', '4.0.0-rc62', VERSION)
+            and meta.get('agent_version') in ('4.0.0-rc54', '4.0.0-rc55', '4.0.0-rc56', '4.0.0-rc57', '4.0.0-rc58', '4.0.0-rc59', '4.0.0-rc60', '4.0.0-rc61', '4.0.0-rc62', '4.0.0-rc63', VERSION)
             and bool(meta.get('migration_review', {}).get('base_monitoring')))
 
 
@@ -1007,6 +1008,10 @@ def proc_memory_plan(old, explicit=False):
             raise RuntimeError('proc_memory:exporter_already_active')
         return None, {'memory_source': 'node_exporter', 'memory_reason': 'already_active',
                       'oom_counter_source': 'observer'}
+    if old.get('monitoring_policy') == 'dedicated-host-v1' and load(CLOUD / 'profile.json').get('swap_counter_observer'):
+        if explicit:
+            raise RuntimeError('proc_memory:dedicated_observer_already_active')
+        return None, {'memory_source': 'vector_host_metrics', 'swap_source': 'observer', 'oom_counter_source': 'observer'}
     existing_reader = 'proc_memory' in original['sources']
     if (old['agent_version'] == VERSION
             and 'proc_memory_json' in original['transforms']['host_essential']['inputs']):
@@ -1054,6 +1059,24 @@ except PermissionError:
                       'swap_configured': gauges['memory_swap_total_bytes'] > 0,
                       'oom_counter_available': vector_oom or observer_oom,
                       'oom_counter_source': 'observer' if observer_oom else 'vector' if vector_oom else 'unavailable'}
+
+
+def dedicated_memory_plan(old):
+    import collector
+    original = load(old['config_path'])
+    host_filter = original['transforms']['host_essential']
+    if (set(original['sources']) != {'host', 'host_slow', 'observer_metrics', 'observer_logs'}
+            or host_filter.get('inputs') != ['host_format'] or host_filter.get('type') != 'filter'
+            or 'metrics_json' not in original['sinks']['metrics']['inputs']):
+        raise RuntimeError('dedicated:unexpected_memory_pipeline')
+    collector.read_swap()
+    if collector.read_oom_kill() is None:
+        raise RuntimeError('dedicated:oom_counter_missing')
+    # The observer owns swap and OOM; keep the two native Vector RAM gauges.
+    host_filter['condition'] = '(' + host_filter['condition'] + ') && !includes(' + json.dumps(
+        ['memory_swap_total_bytes', 'memory_swap_used_bytes', 'memory_oom_kill_events_total']) + ', .name)'
+    context_cleanup.validate(original, old['vector_binary'], execute, isolate_data=True)
+    return original
 
 
 def exporter_memory_plan(old):
@@ -1116,7 +1139,7 @@ def upgrade_v4(target, caps, dedicated_host=False, memory_config=None, observer_
     refresh_observer = old['agent_version'] in ('4.0.0-rc6', '4.0.0-rc7', '4.0.0-rc10', '4.0.0-rc12', '4.0.0-rc13', '4.0.0-rc15', '4.0.0-rc17', '4.0.0-rc18', '4.0.0-rc19', '4.0.0-rc20', '4.0.0-rc21', '4.0.0-rc22', '4.0.0-rc23', '4.0.0-rc24', '4.0.0-rc26', '4.0.0-rc27')
     refresh_observer = refresh_observer or old['agent_version'] in ('4.0.0-rc28', '4.0.0-rc29', '4.0.0-rc30', '4.0.0-rc31', '4.0.0-rc32', '4.0.0-rc33', '4.0.0-rc34', '4.0.0-rc36', '4.0.0-rc37', '4.0.0-rc38', '4.0.0-rc39', '4.0.0-rc40', '4.0.0-rc41', '4.0.0-rc42', '4.0.0-rc43')
     refresh_observer = refresh_observer or old['agent_version'] in ('4.0.0-rc44', '4.0.0-rc45', '4.0.0-rc46', '4.0.0-rc47', '4.0.0-rc48', '4.0.0-rc49', '4.0.0-rc50', '4.0.0-rc51', '4.0.0-rc52', '4.0.0-rc53', '4.0.0-rc54', '4.0.0-rc55', '4.0.0-rc56', '4.0.0-rc57', '4.0.0-rc58', '4.0.0-rc59', '4.0.0-rc60')
-    refresh_observer = refresh_observer or old['agent_version'] in ('4.0.0-rc61', '4.0.0-rc62') or observer_oom
+    refresh_observer = refresh_observer or old['agent_version'] in ('4.0.0-rc61', '4.0.0-rc62', '4.0.0-rc63') or observer_oom
     if dedicated_host and (not refresh_observer or cron is not None):
         raise RuntimeError('dedicated:incompatible_publisher_or_observer')
     if not refresh_observer:
@@ -1176,6 +1199,8 @@ def upgrade_v4(target, caps, dedicated_host=False, memory_config=None, observer_
                 profile['agent_version'] = VERSION
                 if proposed is not None:
                     profile['oom_counter_observer'] = observer_oom
+                    if dedicated_host:
+                        profile['swap_counter_observer'] = True
                 if old.get('capabilities') != caps:
                     profile['capabilities'] = caps
                 write(CLOUD / 'profile.json', identity.canonical(profile))
@@ -1206,6 +1231,8 @@ def upgrade_v4(target, caps, dedicated_host=False, memory_config=None, observer_
             wait_observer_inactive()
             execute(['systemctl', 'start', 'duplika-cloudlinux-observer.service'], timeout=60)
             sample = verify_new_observer_cycle(first_cycle_after)
+            if proposed is not None and dedicated_host and sample.get('components', {}).get('swap') != 'available':
+                raise RuntimeError('dedicated:observer_swap_sample_missing')
             if observer_oom and sample.get('components', {}).get('oom_counter') != 'available':
                 raise RuntimeError('proc_memory:observer_oom_sample_missing')
             if refresh_storage:
@@ -1215,7 +1242,7 @@ def upgrade_v4(target, caps, dedicated_host=False, memory_config=None, observer_
                 verify_new_storage_cycle(storage_cycle_after)
                 execute(['systemctl', 'start', storage_timer])
             execute(['systemctl', 'start', observer_timer])
-        if proposed is not None:
+        if proposed is not None and not dedicated_host:
             wait_proc_memory_sample(target, transport_started)
         activate(target, caps, Path(old['config_path']), Path(old['profile_path']),
             [name for name in old['services'] if name not in (NAME + '.timer', 'duplika-storage-observer.timer')],
@@ -1532,12 +1559,14 @@ def main():
             validate_current(target, caps)
             if not profile.get('dedicated_host'):
                 raise RuntimeError('dedicated:select_during_version_upgrade')
-        elif args.operation == 'preflight':
+        else:
             validate_v4_upgrade(target, caps)
             identity.status(quiet=True)
-        else:
-            upgrade_v4(target, caps, dedicated_host=True)
-            request_publication(target)
+            proposed = dedicated_memory_plan(meta) if profile.get('dedicated_host') else None
+            if args.operation == 'upgrade':
+                upgrade_v4(target, caps, dedicated_host=True, memory_config=proposed,
+                           observer_oom=proposed is not None)
+                request_publication(target)
         return
     if args.base_monitoring:
         import base_monitoring

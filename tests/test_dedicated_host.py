@@ -1,3 +1,5 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
@@ -5,6 +7,18 @@ import collector
 
 
 class DedicatedHostTests(unittest.TestCase):
+    def test_proc_swap_consistency_and_units(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'meminfo'
+            for total, free in ((0, 0), (16, 4)):
+                path.write_text(f'SwapTotal: {total} kB\nSwapFree: {free} kB\n')
+                self.assertEqual(collector.read_swap(path), (1024 * total, 1024 * (total - free)))
+            for invalid in ('SwapFree: 1 kB', 'SwapTotal: 0 kB\nSwapFree: 1 kB',
+                            'SwapTotal: 2 MB\nSwapFree: 1 kB'):
+                path.write_text(invalid)
+                with self.assertRaises(ValueError):
+                    collector.read_swap(path)
+
     def test_host_cycle_ignores_available_lve_and_all_account_readers(self):
         profile = {'capabilities': {'lve_status': 'available'}, 'disk_io_observer': True}
         state = {'boot_id': 'test'}
