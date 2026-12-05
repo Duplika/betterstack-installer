@@ -10,7 +10,10 @@ import context_cleanup
 import error_aggregation
 import threading
 import copy
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
 import config as observer_config
+import exporter_memory
 import legacy_essential
 import filesystem_aliases
 import minimal_host
@@ -113,6 +116,7 @@ def main():
         subprocess.run([args.vector,'test','--config-json',str(path)],check=True,timeout=120)
         subprocess.run([args.vector,'validate','--no-environment','--config-json',str(path)],check=True,timeout=120)
     check_proc_memory(args.vector, common_observer)
+    check_exporter_memory(args.vector, common_observer)
     print('Synthetic context cleanup: ' + str(len(config['tests'])) + ' native Vector cases passed.')
 
 
@@ -148,6 +152,57 @@ def check_proc_memory(vector, original):
         rows = {row['name']: row for row in map(json.loads, sample.stdout.splitlines())}
         for name in ('memory_swap_used_bytes', 'memory_swap_total_bytes'):
             assert rows[name]['gauge']['value'] == 0 and rows[name]['tags'] == target and rows[name]['dt']
+
+
+def check_exporter_memory(vector, original):
+    target = {'host': 'cloud.example.net', 'server_ip': '203.0.113.20'}
+    original = observer_config.proc_memory_config(copy.deepcopy(original), target, observer_oom=True)
+    configuration = exporter_memory.prepare(original, observer_oom=True)
+    source = configuration['sources']['memory_exporter']
+    fixture = {'MemTotal': 1024, 'MemAvailable': 512, 'SwapTotal': 256, 'SwapFree': 192}
+
+    class Exporter(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if parse_qs(urlsplit(self.path).query) != {'collect[]': ['meminfo']}:
+                self.send_error(400)
+                return
+            self.send_response(200)
+            self.end_headers()
+            for name, value in fixture.items():
+                metric = 'node_memory_' + name + '_bytes'
+                self.wfile.write(f'# TYPE {metric} gauge\n{metric} {value}\n'.encode())
+
+        def log_message(self, *_):
+            pass
+
+    with ThreadingHTTPServer(('127.0.0.1', 0), Exporter) as server, tempfile.TemporaryDirectory() as folder:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            source.update(endpoints=[f'http://127.0.0.1:{server.server_port}/metrics'],
+                          scrape_interval_secs=2, scrape_timeout_secs=1)
+            graph = {'data_dir': folder, 'sources': {'memory_exporter': source},
+                     'transforms': {name: transform for name, transform in configuration['transforms'].items()
+                                    if name.startswith('memory_exporter_')}}
+            graph['sinks'] = {'capture': {'type': 'console', 'inputs': ['memory_exporter_format'],
+                                         'encoding': {'codec': 'json'}}}
+            path = Path(folder) / 'exporter.json'
+            path.write_text(json.dumps(graph))
+            sample = subprocess.run(['timeout', '--kill-after=2s', '--signal=INT', '4s',
+                                     vector, '--config-json', str(path)],
+                                    capture_output=True, text=True, timeout=10)
+            assert sample.returncode in (0, 124), sample.stderr
+            assert 'duplika_exporter_memory_sample host=cloud.example.net' in sample.stderr
+            rows = {row['name']: row for row in map(json.loads, sample.stdout.splitlines())}
+            assert {name: row['gauge']['value'] for name, row in rows.items()} == {
+                'memory_total_bytes': 1024, 'memory_available_bytes': 512,
+                'memory_swap_total_bytes': 256, 'memory_swap_used_bytes': 64,
+            }
+            assert all(row['tags'] == target and row['dt'] for row in rows.values())
+            assert 'proc_memory' not in configuration['sources']
+        finally:
+            server.shutdown()
+            thread.join(timeout=2)
 
 
 def check_aggregation(vector, config, native_dates=False):

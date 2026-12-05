@@ -460,7 +460,7 @@ def proc_memory_sample(target, since, runner=run):
     import json
     import re
 
-    pattern = ('duplika_proc_memory_sample host=' + re.escape(target['host'])
+    pattern = ('duplika_(?:proc|exporter)_memory_sample host=' + re.escape(target['host'])
                + ' ip=' + re.escape(target['server_ip']) + ' oom=(true|false)')
     try:
         result = runner(['journalctl', '-b', '-u', 'duplika-betterstack-cloudlinux.service',
