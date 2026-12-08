@@ -1,0 +1,46 @@
+---
+- name: Revisar el servidor mediante su cuenta SSH de auditoría
+  hosts: piloto
+  gather_facts: false
+  tasks:
+    - name: Ejecutar auditoría con la identidad SSH del servidor verificada
+      block:
+        - name: Crear archivo temporal de claves públicas en el runner
+          ansible.builtin.tempfile:
+            state: file
+          delegate_to: localhost
+          register: host_keys
+
+        - name: Registrar la clave pública obtenida en la consola del servidor
+          ansible.builtin.copy:
+            dest: "{{ host_keys.path }}"
+            content: "[{{ ansible_host }}]:{{ ansible_port }} {{ audit_host_key }}\n"
+            mode: "0600"
+          delegate_to: localhost
+
+        - name: Consultar paquetes, reinicio y Vector
+          ansible.builtin.raw: cpanel-audit
+          vars:
+            ansible_ssh_common_args: >-
+              -o StrictHostKeyChecking=yes
+              -o UserKnownHostsFile={{ host_keys.path }}
+              -o GlobalKnownHostsFile=/dev/null
+          register: audit
+          changed_when: false
+          failed_when: false
+
+        - name: Mostrar el informe
+          ansible.builtin.debug:
+            var: audit.stdout_lines
+
+        - name: Confirmar que se completaron las comprobaciones
+          ansible.builtin.assert:
+            that: audit.rc == 0
+            fail_msg: "La revisión encontró errores. Ver el informe anterior."
+      always:
+        - name: Retirar el archivo temporal del runner
+          ansible.builtin.file:
+            path: "{{ host_keys.path }}"
+            state: absent
+          delegate_to: localhost
+          when: host_keys.path is defined
