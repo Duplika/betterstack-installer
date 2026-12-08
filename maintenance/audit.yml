@@ -1,6 +1,7 @@
 ---
 - name: Revisar el servidor mediante su cuenta SSH de auditoría
-  hosts: piloto
+  hosts: all
+  throttle: 3
   gather_facts: false
   tasks:
     - name: Ejecutar auditoría con la identidad SSH del servidor verificada
@@ -28,6 +29,12 @@
           register: audit
           changed_when: false
           failed_when: false
+          ignore_unreachable: true
+
+        - name: Confirmar el acceso SSH
+          ansible.builtin.assert:
+            that: not (audit.unreachable | default(false))
+            fail_msg: "No se pudo verificar {{ inventory_hostname }} por SSH."
 
         - name: Mostrar el informe
           ansible.builtin.debug:
