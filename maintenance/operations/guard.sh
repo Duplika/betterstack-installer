@@ -1,0 +1,62 @@
+#!/bin/bash
+set -euo pipefail
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+defer() { echo "DIFERIDO: $*"; exit 75; }
+health() {
+  systemctl is-active --quiet httpd
+  mysqladmin --connect-timeout=5 ping --silent
+  for service in exim dovecot cpanel duplika-betterstack-cloudlinux; do systemctl is-active --quiet "$service"; done
+  echo "SALUD_OK $(cat /proc/sys/kernel/random/boot_id) $(awk '$1=="btime"{print $2}' /proc/stat)"
+}
+guard() {
+  for name in dnf yum rpm upcp; do pgrep -x "$name" >/dev/null && defer "$name en ejecución"; done
+  pgrep -f '^(/[^ ]*/perl[^ ]* )?(/usr/local/cpanel/scripts|/scripts)/upcp([[:space:]]|$)|^cPanel Update' >/dev/null && defer "actualización de cPanel"
+  local state
+  state=$(timeout 45 jetbackup5api -F getDashboardDetails -O json | jq -er '
+    select(.success == 1) | [.data.statistics.total_backup_jobs_running,.data.queue_summary.processing,.data.queue_summary.pending] |
+    if all(.[];type=="number" and . >= 0) then add else error("estado incompleto") end') || defer "estado de JetBackup desconocido"
+  [[ $state == 0 ]] || defer "JetBackup tiene trabajo activo o pendiente ($state)"
+}
+need_reboot() {
+  local rc=0 out
+  out=$(needs-restarting -r 2>&1) || rc=$?
+  if [[ $rc == 0 ]]; then echo SIN_REINICIO; return 1; fi
+  [[ $rc == 1 && $out == *"Reboot is required"* ]] || { echo "Estado de reinicio indeterminado" >&2; exit 2; }
+  return 0
+}
+case "${1-}" in
+  health) health; exit;;
+  update|reboot|check-reboot) ;;
+  *) exit 64;;
+esac
+exec 9>/run/duplika-semaphore-maintenance.lock
+flock -n 9 || defer "otra tarea de mantenimiento"
+if [[ $1 == update ]]; then
+  guard
+  health
+  rc=0
+  dnf -q --refresh --setopt='*.skip_if_unavailable=False' check-update || rc=$?
+  case $rc in
+    0) echo AL_DIA;;
+    100)
+      guard
+      dnf -y --setopt=exit_on_lock=True --setopt='*.skip_if_unavailable=False' upgrade
+      dnf history info last
+      health
+      echo ACTUALIZADO;;
+    *) exit "$rc";;
+  esac
+  if need_reboot; then echo REINICIO_PENDIENTE; fi
+else
+  if ! need_reboot; then exit 0; fi
+  guard
+  health
+  if [[ $1 == check-reboot ]]; then echo APTO_PARA_REINICIO; exit; fi
+  # The operator grants each window locally; failed or delayed runs never widen it.
+  read -r begin end < /etc/duplika-semaphore-reboot.window || defer "sin ventana autorizada"
+  [[ $begin =~ ^[0-9]{10}$ && $end =~ ^[0-9]{10}$ ]] || defer "ventana inválida"
+  now=$(date +%s)
+  (( begin <= now && now < end && end - begin <= 7200 )) || defer "fuera de ventana"
+  systemd-run --on-active=5s --unit=duplika-semaphore-reboot /usr/bin/systemctl reboot
+  echo REINICIO_PROGRAMADO
+fi
