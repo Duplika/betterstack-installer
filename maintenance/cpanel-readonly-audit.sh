@@ -1,0 +1,34 @@
+#!/bin/bash
+set -u
+export LC_ALL=C
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+errors=0
+echo "Servidor: $(hostname -f) | Kernel: $(uname -r)"
+echo "Actualizaciones disponibles:"
+dnf -q --setopt='*.skip_if_unavailable=False' check-update
+case $? in
+  0) echo "Paquetes al día";;
+  100) echo "Hay actualizaciones disponibles";;
+  *) echo "Error consultando repositorios"; errors=1;;
+esac
+reboot_report=$(needs-restarting -r 2>&1)
+rc=$?
+echo "$reboot_report"
+case "$rc:$reboot_report" in
+  0:*) echo "Reinicio: no indicado";;
+  1:*Reboot\ is\ required*) echo "Reinicio: requerido";;
+  *) echo "Reinicio: indeterminado"; errors=1;;
+esac
+unit=duplika-betterstack-cloudlinux.service
+if systemctl is-active --quiet "$unit"; then
+  pid=$(systemctl show --value -p MainPID "$unit")
+  exe=$(readlink "/proc/$pid/exe")
+  case "$exe" in
+    */vector|*/vector\ \(deleted\)) "/proc/$pid/exe" --version || errors=1;;
+    *) echo "No se pudo identificar el ejecutable de Vector"; errors=1;;
+  esac
+  echo "$unit activo"
+else
+  echo "$unit inactivo"; errors=1
+fi
+exit "$errors"
