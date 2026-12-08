@@ -57,6 +57,8 @@ else
   [[ $begin =~ ^[0-9]{10}$ && $end =~ ^[0-9]{10}$ ]] || defer "ventana inválida"
   now=$(date +%s)
   (( begin <= now && now < end && end - begin <= 7200 )) || defer "fuera de ventana"
+  # Consume the one-time grant before submitting the reboot.
+  mv -T /etc/duplika-semaphore-reboot.window /etc/duplika-semaphore-reboot.window.used
   systemd-run --on-active=5s --unit=duplika-semaphore-reboot /usr/bin/systemctl reboot
   echo REINICIO_PROGRAMADO
 fi
