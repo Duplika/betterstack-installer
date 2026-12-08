@@ -1,0 +1,89 @@
+"""Execute one restricted cPanel maintenance operation from the Semaphore runner."""
+import base64
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+op, host, port, host_key, collection, preview = sys.argv[1:]
+if op not in ("update", "reboot") or not re.fullmatch(r"[a-z0-9-]+\.duplika\.com", host):
+    sys.exit("Destino u operación inválidos")
+if not re.fullmatch(r"t[0-9]+_[a-z0-9_]+_logs", collection):
+    sys.exit("Colección inválida")
+
+def https():
+    with urllib.request.urlopen("https://" + host + "/", timeout=12) as response:
+        if not 200 <= response.status < 400:
+            raise RuntimeError("HTTPS no disponible")
+
+def last_event():
+    auth = os.environ["BETTERSTACK_SQL_USER"] + ":" + os.environ["BETTERSTACK_SQL_PASSWORD"]
+    query = ("SELECT toUnixTimestamp(max(dt)) FROM remote(" + collection + ") "
+             "WHERE dt BETWEEN now() - INTERVAL 30 MINUTE AND now() FORMAT TabSeparated")
+    req = urllib.request.Request("https://us-west-2a-connect.betterstackdata.com/", query.encode(),
+        headers={"Authorization": "Basic " + base64.b64encode(auth.encode()).decode(), "Content-Type": "text/plain"})
+    with urllib.request.urlopen(req, timeout=20) as response:
+        return int(response.read(64).strip())
+
+with tempfile.TemporaryDirectory() as tmp:
+    key = pathlib.Path(tmp, "key")
+    key.write_bytes(base64.b64decode(os.environ["CPANEL_OP_KEY"], validate=True))
+    key.chmod(0o600)
+    known = pathlib.Path(tmp, "known_hosts")
+    known.write_text((host if port == "22" else "[" + host + "]:" + port) + " " + host_key + "\n")
+    ssh = ["ssh", "-F", "/dev/null", "-T", "-i", str(key), "-p", port, "-o", "BatchMode=yes",
+           "-o", "IdentitiesOnly=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=20",
+           "-o", "ServerAliveCountMax=3", "-o", "StrictHostKeyChecking=yes", "-o",
+           "GlobalKnownHostsFile=/dev/null", "-o", "UserKnownHostsFile=" + str(known),
+           "sem_" + op + "@" + host]
+    def remote(cmd):
+        return subprocess.run(ssh + [cmd], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    def inspect(result):
+        if result.returncode:
+            print(result.stdout[-6000:], flush=True)
+            sys.exit(result.returncode)
+        return result.stdout
+    def boot_info(output):
+        found = re.search(r"^SALUD_OK ([a-f0-9-]{36}) (\d+)$", output, re.M)
+        if not found:
+            raise ValueError("Falta el identificador de arranque")
+        return found.group(1), int(found.group(2))
+
+    old_boot, _ = boot_info(inspect(remote("health")))
+    https()
+    if last_event() < time.time() - 1200:
+        sys.exit("Telemetría previa fuera del umbral de 20 minutos")
+    action = "check-reboot" if op == "reboot" and preview == "yes" else op
+    if op == "update" and preview == "yes":
+        sys.exit("Usar la auditoría para listar paquetes sin actualizar")
+    output = inspect(remote(action))
+    print(output, flush=True)
+    if "REINICIO_PROGRAMADO" in output.splitlines():
+        deadline = time.monotonic() + 900
+        while time.monotonic() < deadline:
+            time.sleep(15)
+            result = remote("health")
+            if result.returncode == 0:
+                new_boot, boot_time = boot_info(result.stdout)
+                if new_boot != old_boot:
+                    break
+        else:
+            sys.exit("No se confirmó un nuevo arranque con servicios activos")
+        https()
+        deadline = time.monotonic() + 1200
+        while time.monotonic() < deadline:
+            if last_event() > boot_time:
+                break
+            time.sleep(30)
+        else:
+            sys.exit("Falta un evento de Better Stack posterior al arranque")
+        print("REINICIO_VERIFICADO", new_boot, flush=True)
+    elif op == "update":
+        boot_info(inspect(remote("health")))
+        https()
+        if last_event() < time.time() - 1200:
+            sys.exit("Telemetría posterior fuera del umbral")
