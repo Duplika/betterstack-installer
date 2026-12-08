@@ -15,7 +15,7 @@
         - name: Registrar la clave pública obtenida en la consola del servidor
           ansible.builtin.copy:
             dest: "{{ host_keys.path }}"
-            content: "[{{ ansible_host }}]:{{ ansible_port }} {{ audit_host_key }}\n"
+            content: "{{ ansible_host if ansible_port | int == 22 else '[' ~ ansible_host ~ ']:' ~ ansible_port }} {{ audit_host_key }}\n"
             mode: "0600"
           delegate_to: localhost
 
@@ -34,7 +34,7 @@
         - name: Confirmar el acceso SSH
           ansible.builtin.assert:
             that: not (audit.unreachable | default(false))
-            fail_msg: "No se pudo verificar {{ inventory_hostname }} por SSH."
+            fail_msg: "No se pudo verificar {{ inventory_hostname }} por SSH. {{ audit.msg | default('') }}"
 
         - name: Mostrar el informe
           ansible.builtin.debug:
