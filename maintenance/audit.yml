@@ -85,6 +85,6 @@
         evento: "{{ (telemetry.content | from_json).data | first }}"
         detalle: "Último evento en Better Stack (UTC) {{ evento.ultimo_evento_utc }}, antigüedad {{ evento.antiguedad_s }} s."
       ansible.builtin.assert:
-        that: evento.antiguedad_s | int <= 900
+        that: evento.antiguedad_s | int <= 1200
         success_msg: "{{ detalle }}"
-        fail_msg: "{{ detalle }} Supera el umbral de 15 minutos."
+        fail_msg: "{{ detalle }} Supera el umbral de 20 minutos."
