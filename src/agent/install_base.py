@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Install a dedicated CloudLinux observer; never change web/PHP/MySQL settings."""
 import argparse
+import configparser
 import datetime
 import json
 import os
@@ -11,6 +12,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from config import make_config
 from capabilities import detect, parse_json, VERSION, run as probe_run
@@ -129,6 +131,40 @@ def ensure_certificates():
         run(['dnf', '-y', 'install', 'ca-certificates'], timeout=600)
 
 
+def ensure_vector_repository(path=Path('/etc/yum.repos.d/vector.repo')):
+    signing_key = 'https://install.datadoghq.com/vector/keys/vector-packages.asc'
+    repo = configparser.ConfigParser(interpolation=None)
+    if path.is_symlink():
+        raise RuntimeError('Ruta redirigida: ' + str(path))
+    if path.exists():
+        with path.open() as current:
+            repo.read_file(current)
+        section = repo['vector']
+        urls = section.get('baseurl', '').split()
+        if not urls or any(not url.startswith('https://yum.vector.dev/') for url in urls):
+            raise RuntimeError('El repositorio [vector] usa una URL ajena a Vector.')
+        keys = section.get('gpgkey', '').split()
+        if signing_key in keys:
+            return
+        section['gpgkey'] = ' '.join([*keys, signing_key])
+    else:
+        repo['vector'] = {
+            'name': 'Vector',
+            'baseurl': 'https://yum.vector.dev/stable/vector-0/$basearch/',
+            'enabled': '1',
+            'gpgcheck': '1',
+            'repo_gpgcheck': '1',
+            'gpgkey': ('https://keys.datadoghq.com/DATADOG_RPM_KEY_CURRENT.public '
+                       + signing_key),
+        }
+    with tempfile.TemporaryDirectory(dir=path.parent) as temporary:
+        staged = Path(temporary) / path.name
+        with staged.open('w') as output:
+            repo.write(output)
+        staged.chmod(0o644)
+        os.replace(staged, path)
+
+
 def verify():
     for name in (SERVICE + '.service', COLLECTOR + '.timer'):
         p = run(['systemctl', 'is-active', name], check=False)
@@ -161,13 +197,8 @@ def main():
     vector = trusted_executable('vector')
     if not vector:
         # Official signed RPM repository, without a system-wide upgrade.
+        ensure_vector_repository()
         ensure_certificates()
-        if not shutil.which('curl'):
-            run(['dnf', '-y', 'install', 'curl'], timeout=600)
-        repo = HERE / 'vector-repo.sh'
-        run(['curl', '--proto', '=https', '--tlsv1.2', '-fsSL', '--connect-timeout', '15',
-             '--max-time', '120', 'https://setup.vector.dev', '-o', str(repo)])
-        run(['bash', str(repo)], timeout=180)
         run(['dnf', '-y', 'install', 'vector'], timeout=600)
         # Only the newly installed vendor service; existing Vector installations are untouched.
         run(['systemctl', 'disable', '--now', 'vector.service'], check=False)
