@@ -44,3 +44,45 @@
             state: absent
           delegate_to: localhost
           when: host_keys.path is defined
+
+    - name: Consultar la última marca de tiempo en Better Stack
+      ansible.builtin.uri:
+        url: https://us-west-2a-connect.betterstackdata.com/
+        method: POST
+        url_username: "{{ lookup('env', 'BETTERSTACK_SQL_USER') }}"
+        url_password: "{{ lookup('env', 'BETTERSTACK_SQL_PASSWORD') }}"
+        force_basic_auth: true
+        follow_redirects: none
+        use_netrc: false
+        timeout: 20
+        return_content: true
+        body: >-
+          SELECT toString(max(dt), 'UTC') AS ultimo_evento_utc,
+          dateDiff('second', max(dt), now()) AS antiguedad_s
+          FROM remote({{ audit_log_collection }})
+          WHERE dt BETWEEN now() - INTERVAL 30 MINUTE AND now()
+          HAVING count() > 0 FORMAT JSON
+      delegate_to: localhost
+      register: telemetry
+      changed_when: false
+      no_log: true
+      failed_when: false
+
+    - name: Comprobar disponibilidad de la API de consulta
+      ansible.builtin.assert:
+        that: telemetry.status | default(-1) == 200
+        fail_msg: "Better Stack no pudo completar la consulta (HTTP {{ telemetry.status | default(-1) }})."
+
+    - name: Comprobar que haya eventos en la ventana consultada
+      ansible.builtin.assert:
+        that: (telemetry.content | from_json).data | length > 0
+        fail_msg: "No hay eventos de este servidor en Better Stack en los últimos 30 minutos."
+
+    - name: Informar el último evento y verificar su antigüedad
+      vars:
+        evento: "{{ (telemetry.content | from_json).data | first }}"
+        detalle: "Último evento en Better Stack (UTC) {{ evento.ultimo_evento_utc }}, antigüedad {{ evento.antiguedad_s }} s."
+      ansible.builtin.assert:
+        that: evento.antiguedad_s | int <= 900
+        success_msg: "{{ detalle }}"
+        fail_msg: "{{ detalle }} Supera el umbral de 15 minutos."
