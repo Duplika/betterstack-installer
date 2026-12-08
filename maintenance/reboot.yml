@@ -1,0 +1,30 @@
+---
+- name: Reiniciar cuando corresponda en el piloto cPanel
+  hosts: "{{ maintenance_target | default('benita') }}"
+  gather_facts: false
+  serial: 1
+  any_errors_fatal: true
+  tasks:
+    - name: Validar destino habilitado para el piloto
+      ansible.builtin.assert:
+        that: inventory_hostname in ['benita', 'campo']
+
+    - name: Ejecutar la operación y verificar servicios desde el runner
+      delegate_to: localhost
+      check_mode: false
+      ansible.builtin.command:
+        argv:
+          - python3
+          - "{{ playbook_dir }}/operations/run.py"
+          - reboot
+          - "{{ ansible_host }}"
+          - "{{ ansible_port | string }}"
+          - "{{ audit_host_key }}"
+          - "{{ audit_log_collection }}"
+          - "{{ 'yes' if ansible_check_mode else 'no' }}"
+      register: operation
+      changed_when: "'ACTUALIZADO' in operation.stdout_lines or 'REINICIO_PROGRAMADO' in operation.stdout_lines"
+
+    - name: Mostrar informe
+      ansible.builtin.debug:
+        var: operation.stdout_lines
