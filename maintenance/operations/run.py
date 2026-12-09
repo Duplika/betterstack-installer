@@ -1,5 +1,6 @@
 """Execute one restricted cPanel maintenance operation from the Semaphore runner."""
 import base64
+from datetime import datetime, timedelta, timezone
 import os
 import pathlib
 import re
@@ -53,14 +54,42 @@ with tempfile.TemporaryDirectory() as tmp:
             raise ValueError("Falta el identificador de arranque")
         return found.group(1), int(found.group(2))
 
-    old_boot, _ = boot_info(inspect(remote("health")))
-    https()
-    if last_event() < time.time() - 1200:
-        sys.exit("Telemetría previa fuera del umbral de 20 minutos")
     action = "check-reboot" if op == "reboot" and preview == "yes" else op
     if op == "update" and preview == "yes":
         sys.exit("Usar la auditoría para listar paquetes sin actualizar")
-    output = inspect(remote(action))
+
+    # The host still enforces and consumes its dated one-time grant.
+    # These slots only govern retries for Benita's early-morning pilot.
+    argentina = timezone(timedelta(hours=-3))
+    started = datetime.now(argentina)
+    opening = started.replace(hour=5, minute=0, second=0, microsecond=0)
+    closing = opening + timedelta(minutes=30)
+    retry_backup = (host == "benita.duplika.com" and action == "reboot"
+                    and opening <= started < closing)
+    slots = [opening + timedelta(minutes=m) for m in (10, 20, 25)]
+    while True:
+        if retry_backup and datetime.now(argentina) >= closing:
+            sys.exit("DIFERIDO: terminó la ventana de reinicio")
+        old_boot, _ = boot_info(inspect(remote("health")))
+        https()
+        if last_event() < time.time() - 1200:
+            sys.exit("Telemetría previa fuera del umbral de 20 minutos")
+        if retry_backup and datetime.now(argentina) >= closing:
+            sys.exit("DIFERIDO: terminó la ventana de reinicio")
+        result = remote(action)
+        busy = re.search(r"^DIFERIDO: JetBackup tiene trabajo activo o pendiente \(\d+\)$",
+                         result.stdout, re.M)
+        if not (retry_backup and result.returncode == 75 and busy):
+            output = inspect(result)
+            break
+        now = datetime.now(argentina)
+        next_slot = next((slot for slot in slots if slot > now), None)
+        if next_slot is None:
+            print(busy.group(), "Sin más intentos en esta ventana.", flush=True)
+            sys.exit(0)
+        print(busy.group(), "Próxima consulta:", next_slot.strftime("%H:%M Argentina"), flush=True)
+        time.sleep((next_slot - now).total_seconds())
+
     print(output, flush=True)
     if "REINICIO_PROGRAMADO" in output.splitlines():
         deadline = time.monotonic() + 900
