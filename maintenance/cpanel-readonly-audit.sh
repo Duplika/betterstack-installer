@@ -5,7 +5,12 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 errors=0
 echo "Servidor: $(hostname -f) | Kernel: $(uname -r)"
 echo "Actualizaciones disponibles:"
-dnf -q --setopt='*.skip_if_unavailable=False' check-update
+if command -v dnf >/dev/null; then
+  packages=dnf
+else
+  packages=yum
+fi
+"$packages" -q --setopt='*.skip_if_unavailable=False' check-update
 case $? in
   0) echo "Paquetes al día";;
   100) echo "Hay actualizaciones disponibles";;
@@ -21,7 +26,8 @@ case "$rc:$reboot_report" in
 esac
 unit=duplika-betterstack-cloudlinux.service
 if systemctl is-active --quiet "$unit"; then
-  pid=$(systemctl show --value -p MainPID "$unit")
+  pid=$(systemctl show -p MainPID "$unit")
+  pid=${pid#MainPID=}
   exe=$(readlink "/proc/$pid/exe")
   case "$exe" in
     */vector|*/vector\ \(deleted\)) "/proc/$pid/exe" --version || errors=1;;
