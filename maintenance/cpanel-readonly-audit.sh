@@ -25,6 +25,9 @@ case "$rc:$reboot_report" in
   *) echo "Reinicio: indeterminado"; errors=1;;
 esac
 unit=duplika-betterstack-cloudlinux.service
+if ! systemctl is-active --quiet "$unit" && systemctl is-active --quiet vector.service; then
+  unit=vector.service
+fi
 if systemctl is-active --quiet "$unit"; then
   pid=$(systemctl show -p MainPID "$unit")
   pid=${pid#MainPID=}
