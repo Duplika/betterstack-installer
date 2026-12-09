@@ -1,4 +1,43 @@
 ---
+- name: Validar la selección antes de consultar el inventario
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Seleccionar un único servidor compartido
+      ansible.builtin.assert:
+        that:
+          - review_target | default('benita') in groups['compartidos']
+          - review_target is defined or lookup('env', 'SEMAPHORE_WORKFLOW_ID') == '1'
+          - lookup('env', 'SEMAPHORE_WORKFLOW_ID') != '1' or review_target | default('benita') == 'benita'
+        fail_msg: Seleccioná un servidor del inventario de compartidos.
+
 - import_playbook: audit.yml
   vars:
-    audit_scope: benita
+    audit_scope: "{{ review_target | default('benita') }}"
+
+- name: Informar si corresponde solicitar una actualización
+  hosts: "{{ review_target | default('benita') }}"
+  gather_facts: false
+  vars:
+    habilitado: "{{ inventory_hostname == 'benita' }}"
+    estado: "{{ 'Pendiente de habilitación' if not habilitado else ('Al día' if fleet_result.paquetes == 'Al día' else 'Disponible para aprobación') }}"
+  tasks:
+    - name: Confirmar que la revisión fue concluyente
+      ansible.builtin.assert:
+        that:
+          - fleet_result.error == ''
+          - fleet_result.paquetes in ['Al día', 'Pendientes']
+    - name: Publicar resultado y destino de mantenimiento
+      ansible.builtin.set_stats:
+        data:
+          estado_actualizacion: "{{ estado }}"
+          paquetes: "{{ fleet_result.paquetes }}"
+          siguiente_paso: "{{ 'Ejecutar el workflow de aprobación de Benita' if estado == 'Disponible para aprobación' else 'Fin de la revisión' }}"
+    - name: Mostrar decisión
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }} | Paquetes: {{ fleet_result.paquetes }} | Actualización: {{ estado }}"
+    - name: Verificar que la solicitud de aprobación siga siendo aplicable
+      when: lookup('env', 'SEMAPHORE_WORKFLOW_ID') == '1'
+      ansible.builtin.assert:
+        that: estado == 'Disponible para aprobación'
+        fail_msg: "{{ estado }}. La solicitud de actualización termina antes de pedir aprobación."
