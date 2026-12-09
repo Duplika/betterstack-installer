@@ -20,6 +20,17 @@ guard() {
     select(.success == 1) | [.data.statistics.total_backup_jobs_running,.data.queue_summary.processing,.data.queue_summary.pending] |
     if all(.[];type=="number" and . >= 0) then add else error("estado incompleto") end') || defer "estado de JetBackup desconocido"
   [[ $state == 0 ]] || defer "JetBackup tiene trabajo activo o pendiente ($state)"
+  if [[ $(hostname -f) == cloud.ciudad-muebles.com.ar ]]; then
+    local job item recent=0
+    while IFS= read -r job; do
+      tail -20 "$job" | grep -q 'Sending backup job completed alert' || continue
+      for item in "${job%.log}"/*.log; do
+        [[ -f $item ]] || continue
+        if tail -8 "$item" | grep -q 'Backup Completed'; then recent=1; break 2; fi
+      done
+    done < <(find /usr/local/jetapps/var/log/jetbackup5/queue -maxdepth 1 -type f -name '1_*.log' -mmin -1080)
+    [[ $recent == 1 ]] || defer "sin trabajo de respaldo con cuentas completado en las últimas 18 horas"
+  fi
 }
 need_reboot() {
   local rc=0 out
