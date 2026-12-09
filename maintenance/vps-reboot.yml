@@ -1,0 +1,29 @@
+---
+- name: Validar el destino del reinicio de VPS
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Comprobar el piloto y el inventario
+      ansible.builtin.assert:
+        that:
+          - maintenance_target | default('') == 'ciudad_muebles'
+          - maintenance_target in groups.get('vps_cpanel_verificados', [])
+          - hostvars[maintenance_target].ansible_host == 'cloud.ciudad-muebles.com.ar'
+          - hostvars[maintenance_target].audit_log_collection == 't618068_cloud_ciudad_muebles_com_ar_logs'
+    - name: Comprobar salud y necesidad de reinicio o ejecutar en ventana autorizada
+      ansible.builtin.command:
+        argv:
+          - python3
+          - "{{ playbook_dir }}/operations/run.py"
+          - reboot
+          - "{{ hostvars[maintenance_target].ansible_host }}"
+          - "{{ hostvars[maintenance_target].ansible_port | string }}"
+          - "{{ hostvars[maintenance_target].audit_host_key }}"
+          - "{{ hostvars[maintenance_target].audit_log_collection }}"
+          - "{{ 'yes' if ansible_check_mode else 'no' }}"
+      check_mode: false
+      register: estado
+      changed_when: "'REINICIO_PROGRAMADO' in estado.stdout_lines"
+    - name: Mostrar el resultado
+      ansible.builtin.debug:
+        var: estado.stdout_lines
