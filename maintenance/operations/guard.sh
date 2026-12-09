@@ -5,7 +5,11 @@ defer() { echo "DIFERIDO: $*"; exit 75; }
 health() {
   systemctl is-active --quiet httpd
   mysqladmin --connect-timeout=5 ping --silent
-  for service in exim dovecot cpanel duplika-betterstack-cloudlinux; do systemctl is-active --quiet "$service"; done
+  local services=(exim dovecot cpanel duplika-betterstack-cloudlinux)
+  if [[ $(hostname -f) == cloud.ciudad-muebles.com.ar ]]; then
+    services=(exim dovecot cpanel vector imunify360)
+  fi
+  for service in "${services[@]}"; do systemctl is-active --quiet "$service"; done
   echo "SALUD_OK $(cat /proc/sys/kernel/random/boot_id) $(awk '$1=="btime"{print $2}' /proc/stat)"
 }
 guard() {
@@ -56,7 +60,7 @@ else
   read -r begin end < /etc/duplika-semaphore-reboot.window || defer "sin ventana autorizada"
   [[ $begin =~ ^[0-9]{10}$ && $end =~ ^[0-9]{10}$ ]] || defer "ventana inválida"
   now=$(date +%s)
-  (( begin <= now && now < end && end - begin <= 7200 )) || defer "fuera de ventana"
+  (( begin <= now && now + 5 < end && end - begin <= 7200 )) || defer "fuera de ventana"
   # Consume the one-time grant before submitting the reboot.
   mv -T /etc/duplika-semaphore-reboot.window /etc/duplika-semaphore-reboot.window.used
   systemd-run --on-active=5s --unit=duplika-semaphore-reboot /usr/bin/systemctl reboot
