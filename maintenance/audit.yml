@@ -1,97 +1,133 @@
 ---
 - name: Revisar el servidor mediante su cuenta SSH de auditoría
-  hosts: all
+  hosts: "{{ audit_scope | default('all') }}"
   throttle: 3
   gather_facts: false
   tasks:
-    - name: Ejecutar auditoría con la identidad SSH del servidor verificada
+    - name: Comprobar el servidor y conservar el motivo de cualquier fallo
       block:
-        - name: Crear archivo temporal de claves públicas en el runner
-          ansible.builtin.tempfile:
-            state: file
-          delegate_to: localhost
-          register: host_keys
+        - name: Ejecutar auditoría con la identidad SSH del servidor verificada
+          block:
+            - name: Crear archivo temporal de claves públicas en el runner
+              ansible.builtin.tempfile:
+                state: file
+              delegate_to: localhost
+              register: host_keys
 
-        - name: Registrar la clave pública obtenida en la consola del servidor
-          ansible.builtin.copy:
-            dest: "{{ host_keys.path }}"
-            content: "{{ ansible_host if ansible_port | int == 22 else '[' ~ ansible_host ~ ']:' ~ ansible_port }} {{ audit_host_key }}\n"
-            mode: "0600"
-          delegate_to: localhost
+            - name: Registrar la clave pública obtenida en la consola del servidor
+              ansible.builtin.copy:
+                dest: "{{ host_keys.path }}"
+                content: "{{ ansible_host if ansible_port | int == 22 else '[' ~ ansible_host ~ ']:' ~ ansible_port }} {{ audit_host_key }}\n"
+                mode: "0600"
+              delegate_to: localhost
 
-        - name: Consultar paquetes, reinicio y Vector
-          ansible.builtin.raw: cpanel-audit
-          vars:
-            ansible_ssh_common_args: >-
-              -o StrictHostKeyChecking=yes
-              -o UserKnownHostsFile={{ host_keys.path }}
-              -o GlobalKnownHostsFile=/dev/null
-          register: audit
+            - name: Consultar paquetes, reinicio y Vector
+              ansible.builtin.raw: cpanel-audit
+              vars:
+                ansible_ssh_common_args: >-
+                  -o StrictHostKeyChecking=yes
+                  -o UserKnownHostsFile={{ host_keys.path }}
+                  -o GlobalKnownHostsFile=/dev/null
+              register: audit
+              changed_when: false
+              failed_when: false
+              ignore_unreachable: true
+
+            - name: Confirmar el acceso SSH
+              ansible.builtin.assert:
+                that: not (audit.unreachable | default(false))
+                fail_msg: "No se pudo verificar {{ inventory_hostname }} por SSH. {{ audit.msg | default('') }}"
+
+            - name: Mostrar el informe
+              ansible.builtin.debug:
+                var: audit.stdout_lines
+
+            - name: Confirmar que se completaron las comprobaciones
+              ansible.builtin.assert:
+                that: audit.rc == 0
+                fail_msg: "La revisión encontró errores. Ver el informe anterior."
+          always:
+            - name: Retirar el archivo temporal del runner
+              ansible.builtin.file:
+                path: "{{ host_keys.path }}"
+                state: absent
+              delegate_to: localhost
+              when: host_keys.path is defined
+
+        - name: Consultar la última marca de tiempo en Better Stack
+          ansible.builtin.uri:
+            url: https://us-west-2a-connect.betterstackdata.com/
+            method: POST
+            headers:
+              Content-Type: text/plain
+            url_username: "{{ lookup('env', 'BETTERSTACK_SQL_USER') }}"
+            url_password: "{{ lookup('env', 'BETTERSTACK_SQL_PASSWORD') }}"
+            force_basic_auth: true
+            follow_redirects: none
+            use_netrc: false
+            timeout: 20
+            return_content: true
+            body: >-
+              SELECT toString(max(dt), 'UTC') AS ultimo_evento_utc,
+              dateDiff('second', max(dt), now()) AS antiguedad_s
+              FROM remote({{ audit_log_collection }})
+              WHERE dt BETWEEN now() - INTERVAL 30 MINUTE AND now()
+              HAVING count() > 0 FORMAT JSON
+          delegate_to: localhost
+          register: telemetry
           changed_when: false
+          no_log: true
           failed_when: false
-          ignore_unreachable: true
 
-        - name: Confirmar el acceso SSH
+        - name: Comprobar disponibilidad de la API de consulta
           ansible.builtin.assert:
-            that: not (audit.unreachable | default(false))
-            fail_msg: "No se pudo verificar {{ inventory_hostname }} por SSH. {{ audit.msg | default('') }}"
+            that: telemetry.status | default(-1) == 200
+            fail_msg: "Better Stack no pudo completar la consulta (HTTP {{ telemetry.status | default(-1) }}, código SQL {{ telemetry.x_clickhouse_exception_code | default('sin código') }})."
 
-        - name: Mostrar el informe
-          ansible.builtin.debug:
-            var: audit.stdout_lines
-
-        - name: Confirmar que se completaron las comprobaciones
+        - name: Comprobar que haya eventos en la ventana consultada
           ansible.builtin.assert:
-            that: audit.rc == 0
-            fail_msg: "La revisión encontró errores. Ver el informe anterior."
-      always:
-        - name: Retirar el archivo temporal del runner
-          ansible.builtin.file:
-            path: "{{ host_keys.path }}"
-            state: absent
-          delegate_to: localhost
-          when: host_keys.path is defined
+            that: (telemetry.content | from_json).data | length > 0
+            fail_msg: "No hay eventos de este servidor en Better Stack en los últimos 30 minutos."
 
-    - name: Consultar la última marca de tiempo en Better Stack
-      ansible.builtin.uri:
-        url: https://us-west-2a-connect.betterstackdata.com/
-        method: POST
-        headers:
-          Content-Type: text/plain
-        url_username: "{{ lookup('env', 'BETTERSTACK_SQL_USER') }}"
-        url_password: "{{ lookup('env', 'BETTERSTACK_SQL_PASSWORD') }}"
-        force_basic_auth: true
-        follow_redirects: none
-        use_netrc: false
-        timeout: 20
-        return_content: true
-        body: >-
-          SELECT toString(max(dt), 'UTC') AS ultimo_evento_utc,
-          dateDiff('second', max(dt), now()) AS antiguedad_s
-          FROM remote({{ audit_log_collection }})
-          WHERE dt BETWEEN now() - INTERVAL 30 MINUTE AND now()
-          HAVING count() > 0 FORMAT JSON
-      delegate_to: localhost
-      register: telemetry
-      changed_when: false
-      no_log: true
-      failed_when: false
+        - name: Informar el último evento y verificar su antigüedad
+          vars:
+            evento: "{{ (telemetry.content | from_json).data | first }}"
+            detalle: "Último evento en Better Stack (UTC) {{ evento.ultimo_evento_utc }}, antigüedad {{ evento.antiguedad_s }} s."
+          ansible.builtin.assert:
+            that: evento.antiguedad_s | int <= 1200
+            success_msg: "{{ detalle }}"
+            fail_msg: "{{ detalle }} Supera el umbral de 20 minutos."
+        - name: Registrar la hora del evento verificado
+          ansible.builtin.set_fact:
+            fleet_telemetry: "{{ (telemetry.content | from_json).data[0].ultimo_evento_utc }} UTC"
+      rescue:
+        - name: Conservar el error en el resumen
+          ansible.builtin.set_fact:
+            fleet_error: "{{ ansible_failed_task.name }}"
 
-    - name: Comprobar disponibilidad de la API de consulta
+    - name: Preparar el resultado por servidor
+      ansible.builtin.set_fact:
+        fleet_result: "{{ inventory_hostname | fleet_row(audit | default({}), fleet_telemetry | default(''), fleet_error | default('')) }}"
+
+    - name: Publicar resultados estructurados
+      run_once: true
+      ansible.builtin.set_stats:
+        per_host: false
+        data:
+          servidores: "{{ ansible_play_hosts_all | map('extract', hostvars, 'fleet_result') | sort(attribute='servidor') }}"
+          maintenance_target: "{{ ansible_play_hosts_all | first if ansible_play_hosts_all | length == 1 else '' }}"
+
+    - name: Resumen de flota
+      run_once: true
+      ansible.builtin.debug:
+        msg: |-
+          Servidor | Paquetes | Reinicio | Vector | Último evento Better Stack | Error
+          {% for host in ansible_play_hosts_all | sort %}
+          {% set r = hostvars[host].fleet_result %}
+          {{ host }} | {{ r.paquetes }} | {{ r.reinicio }} | {{ r.vector }} | {{ r.telemetria }} | {{ r.error or '—' }}
+          {% endfor %}
+
+    - name: Marcar las comprobaciones incompletas
       ansible.builtin.assert:
-        that: telemetry.status | default(-1) == 200
-        fail_msg: "Better Stack no pudo completar la consulta (HTTP {{ telemetry.status | default(-1) }}, código SQL {{ telemetry.x_clickhouse_exception_code | default('sin código') }})."
-
-    - name: Comprobar que haya eventos en la ventana consultada
-      ansible.builtin.assert:
-        that: (telemetry.content | from_json).data | length > 0
-        fail_msg: "No hay eventos de este servidor en Better Stack en los últimos 30 minutos."
-
-    - name: Informar el último evento y verificar su antigüedad
-      vars:
-        evento: "{{ (telemetry.content | from_json).data | first }}"
-        detalle: "Último evento en Better Stack (UTC) {{ evento.ultimo_evento_utc }}, antigüedad {{ evento.antiguedad_s }} s."
-      ansible.builtin.assert:
-        that: evento.antiguedad_s | int <= 1200
-        success_msg: "{{ detalle }}"
-        fail_msg: "{{ detalle }} Supera el umbral de 20 minutos."
+        that: fleet_result.error == ''
+        fail_msg: "{{ fleet_result.error }}"
