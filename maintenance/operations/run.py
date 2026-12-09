@@ -37,9 +37,6 @@ with tempfile.TemporaryDirectory() as tmp:
     key = pathlib.Path(tmp, "key")
     key.write_bytes(base64.b64decode(os.environ["CPANEL_OP_KEY"], validate=True))
     key.chmod(0o600)
-    if city_reboot and preview == "yes":
-        public = subprocess.check_output(["ssh-keygen", "-y", "-P", "", "-f", str(key)], text=True).split()
-        print("Clave pública del runner:", " ".join(public[:2]), flush=True)
     known = pathlib.Path(tmp, "known_hosts")
     known.write_text((host if port == "22" else "[" + host + "]:" + port) + " " + host_key + "\n")
     ssh = ["ssh", "-F", "/dev/null", "-T", "-i", str(key), "-p", port, "-o", "BatchMode=yes",
@@ -65,12 +62,12 @@ with tempfile.TemporaryDirectory() as tmp:
         sys.exit("Usar la auditoría para listar paquetes sin actualizar")
 
     # The host still enforces and consumes its dated one-time grant.
-    # These slots only govern retries for Benita's early-morning pilot.
+    # These slots only govern retries for the early-morning pilots.
     argentina = timezone(timedelta(hours=-3))
     started = datetime.now(argentina)
     opening = started.replace(hour=5, minute=0, second=0, microsecond=0)
     closing = opening + timedelta(minutes=30)
-    retry_backup = (host == "benita.duplika.com" and action == "reboot"
+    retry_backup = ((city_reboot or host == "benita.duplika.com") and action == "reboot"
                     and opening <= started < closing)
     slots = [opening + timedelta(minutes=m) for m in (10, 20, 25)]
     while True:
