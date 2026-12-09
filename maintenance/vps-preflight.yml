@@ -1,0 +1,16 @@
+---
+- name: Validar el VPS seleccionado
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Exigir un VPS con acceso de auditoría verificado
+      ansible.builtin.assert:
+        that:
+          - review_target is defined
+          - review_target in groups.get('vps_cpanel_verificados', [])
+          - review_target not in groups.get('vps_cpanel_pendientes', [])
+        fail_msg: Seleccioná un único VPS del grupo verificado.
+
+- import_playbook: audit.yml
+  vars:
+    audit_scope: "{{ review_target }}"
