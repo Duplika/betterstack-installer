@@ -33,7 +33,7 @@ def jetapps_update(lines):
     tier = fields.get("Current Tier", "")
     version = r"\d+(?:\.\d+){3}"
     installed = re.fullmatch(f"({version})(?:-[0-9A-Za-z._]+)?", fields.get("Installed Version", ""))
-    offers = re.findall(rf"(?:^|\s){re.escape(tier)}=({version})(?=\s|$)", fields.get("Available Tiers", ""))
+    offers = re.findall(rf"(?:^|\s){re.escape(tier)}[-=]({version})(?=\s|$)", fields.get("Available Tiers", ""))
     if not tier.isalpha() or not installed or len(offers) != 1:
         return "Sin verificar"
     current = tuple(map(int, installed[1].split(".")))
