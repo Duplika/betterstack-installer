@@ -20,6 +20,31 @@ def jetbackup_report(lines):
     return "Sin verificar"
 
 
+def jetapps_update(lines):
+    fields = {}
+    for line in lines:
+        if line.startswith("JetApps "):
+            key, sep, value = line[8:].partition(": ")
+            if not sep or key in fields:
+                return "Sin verificar"
+            fields[key] = value.strip()
+    if fields.get("Package") != "jetbackup5-cpanel":
+        return "Sin verificar"
+    tier = fields.get("Current Tier", "")
+    version = r"\d+(?:\.\d+){3}"
+    installed = re.fullmatch(f"({version})(?:-[0-9A-Za-z._]+)?", fields.get("Installed Version", ""))
+    offers = re.findall(rf"(?:^|\s){re.escape(tier)}=({version})(?=\s|$)", fields.get("Available Tiers", ""))
+    if not tier.isalpha() or not installed or len(offers) != 1:
+        return "Sin verificar"
+    current = tuple(map(int, installed[1].split(".")))
+    available = tuple(map(int, offers[0].split(".")))
+    if current < available:
+        return f"Disponible {offers[0]} ({tier})"
+    if current == available:
+        return f"Al día {offers[0]} ({tier})"
+    return f"Sin verificar (instalada superior a {offers[0]} en {tier})"
+
+
 def fleet_row(host, audit, telemetry, error):
     lines = (audit or {}).get("stdout_lines", [])
     packages = "Sin verificar"
@@ -31,7 +56,7 @@ def fleet_row(host, audit, telemetry, error):
     version = next((s.split()[1] for s in lines if re.match(r"^vector \S+", s)), "")
     active = any(s.endswith(".service activo") for s in lines)
     return dict(servidor=host, paquetes=packages, reinicio=reboot,
-                jetbackup=jetbackup_report(lines),
+                jetbackup=jetbackup_report(lines), jetbackup_actualizacion=jetapps_update(lines),
                 vector=(version + " activo" if active and version else "Sin verificar"),
                 telemetria=telemetry or "Sin verificar", error=error or "")
 
