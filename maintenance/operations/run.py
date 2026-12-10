@@ -11,6 +11,17 @@ import time
 import urllib.request
 
 op, host, port, host_key, collection, preview = sys.argv[1:]
+if op == "update":
+    if host != "benita.duplika.com":
+        sys.exit("Destino de actualización no habilitado")
+    if os.environ.get("SEMAPHORE_WORKFLOW_ID") != "1":
+        sys.exit("La actualización requiere el workflow aprobado de Benita")
+    if not re.fullmatch(r"[1-9][0-9]*", os.environ.get("SEMAPHORE_WORKFLOW_RUN_ID", "")):
+        sys.exit("Falta el identificador de ejecución del workflow")
+    if preview == "yes":
+        sys.exit("Usar la auditoría para listar paquetes sin actualizar")
+if preview not in ("yes", "no"):
+    sys.exit("Modo de ejecución inválido")
 city_reboot = op == "reboot" and host == "cloud.ciudad-muebles.com.ar"
 if not city_reboot and (op not in ("update", "reboot") or not re.fullmatch(r"[a-z0-9-]+\.duplika\.com", host)):
     sys.exit("Destino u operación inválidos")
@@ -58,8 +69,6 @@ with tempfile.TemporaryDirectory() as tmp:
         return found.group(1), int(found.group(2))
 
     action = "check-reboot" if op == "reboot" and preview == "yes" else op
-    if op == "update" and preview == "yes":
-        sys.exit("Usar la auditoría para listar paquetes sin actualizar")
 
     # The host still enforces and consumes its dated one-time grant.
     # These slots only govern retries for the early-morning pilots.
