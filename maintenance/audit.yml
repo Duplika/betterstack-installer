@@ -133,10 +133,10 @@
       run_once: true
       ansible.builtin.debug:
         msg: |-
-          Servidor | Paquetes | Reinicio | Vector | Telemetría Better Stack | Error
+          Servidor | Paquetes | Reinicio | Vector | JetBackup (base / panel / canal / parche) | Telemetría Better Stack | Error
           {% for host in ansible_play_hosts_all | sort %}
           {% set r = hostvars[host].fleet_result %}
-          {{ host }} | {{ r.paquetes }} | {{ r.reinicio }} | {{ r.vector }} | {{ r.telemetria }} | {{ r.error or '—' }}
+          {{ host }} | {{ r.paquetes }} | {{ r.reinicio }} | {{ r.vector }} | {{ r.jetbackup }} | {{ r.telemetria }} | {{ r.error or '—' }}
           {% endfor %}
 
     - name: Marcar las comprobaciones incompletas
