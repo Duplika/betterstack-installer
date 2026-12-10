@@ -14,3 +14,18 @@
 - import_playbook: audit.yml
   vars:
     audit_scope: "{{ review_target }}"
+
+- name: Informar cobertura de los VPS que aún no tienen acceso de auditoría
+  hosts: localhost
+  gather_facts: false
+  vars:
+    pendientes: "{{ groups.get('vps_cpanel_pendientes', []) | sort }}"
+  tasks:
+    - name: Publicar los VPS sin verificar
+      ansible.builtin.set_stats:
+        data:
+          vps_jetbackup_sin_verificar: "{{ pendientes }}"
+    - name: Mostrar los VPS pendientes sin intentar conexiones
+      ansible.builtin.debug:
+        msg: "JetBackup sin verificar (acceso pendiente): {{ pendientes | join(', ') }}"
+      when: pendientes | length > 0
