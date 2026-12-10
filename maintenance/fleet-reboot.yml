@@ -1,0 +1,38 @@
+---
+- name: Revisar y reiniciar en serie los servidores cPanel habilitados
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Leer los compartidos y los VPS expresamente incorporados
+      ansible.builtin.set_fact:
+        reboot_targets: >-
+          {%- set targets = [] -%}
+          {%- for name in groups['compartidos'] -%}
+          {%- set h = hostvars[name] -%}
+          {%- set _ = targets.append(dict(host=h.ansible_host, port=h.ansible_port,
+              key=h.audit_host_key, collection=h.audit_log_collection,
+              enrolled=name in (reboot_verified_shared | default(['benita', 'campo'])),
+              real=name in (reboot_active_shared | default([])))) -%}
+          {%- endfor -%}
+          {{ targets + (reboot_verified_vps | default([])) }}
+
+    - name: Ejecutar la ronda en el runner
+      ansible.builtin.command:
+        argv:
+          - python3
+          - "{{ playbook_dir }}/operations/fleet.py"
+          - "{{ 'apply' if fleet_apply | default(false) | bool and not ansible_check_mode else 'simulate' }}"
+        stdin: "{{ reboot_targets | to_json }}"
+      check_mode: false
+      register: ronda
+      changed_when: "'REINICIO_VERIFICADO' in ronda.stdout"
+      failed_when: false
+
+    - name: Publicar el resultado
+      ansible.builtin.debug:
+        var: ronda.stdout_lines
+
+    - name: Confirmar que la ronda finalizó sin errores de ejecución
+      ansible.builtin.assert:
+        that: ronda.rc == 0
+        fail_msg: "{{ ronda.stderr }}"

@@ -10,6 +10,7 @@ health() {
     services=(exim dovecot cpanel vector imunify360)
   fi
   for service in "${services[@]}"; do systemctl is-active --quiet "$service"; done
+  echo POLITICA_RESPALDO_V2
   echo "SALUD_OK $(cat /proc/sys/kernel/random/boot_id) $(awk '$1=="btime"{print $2}' /proc/stat)"
 }
 guard() {
@@ -20,7 +21,7 @@ guard() {
     select(.success == 1) | [.data.statistics.total_backup_jobs_running,.data.queue_summary.processing,.data.queue_summary.pending] |
     if all(.[];type=="number" and . >= 0) then add else error("estado incompleto") end') || defer "estado de JetBackup desconocido"
   [[ $state == 0 ]] || defer "JetBackup tiene trabajo activo o pendiente ($state)"
-  if [[ $(hostname -f) == cloud.ciudad-muebles.com.ar ]]; then
+  if [[ $1 == reboot || $(hostname -f) == cloud.ciudad-muebles.com.ar ]]; then
     local job item recent=0
     while IFS= read -r job; do
       tail -20 "$job" | grep -q 'Sending backup job completed alert' || continue
@@ -47,14 +48,14 @@ esac
 exec 9>/run/duplika-semaphore-maintenance.lock
 flock -n 9 || defer "otra tarea de mantenimiento"
 if [[ $1 == update ]]; then
-  guard
+  guard update
   health
   rc=0
   dnf -q --refresh --setopt='*.skip_if_unavailable=False' check-update || rc=$?
   case $rc in
     0) echo AL_DIA;;
     100)
-      guard
+      guard update
       dnf -y --setopt=exit_on_lock=True --setopt='*.skip_if_unavailable=False' upgrade
       dnf history info last
       health
@@ -64,16 +65,34 @@ if [[ $1 == update ]]; then
   if need_reboot; then echo REINICIO_PENDIENTE; fi
 else
   if ! need_reboot; then exit 0; fi
-  guard
+  guard reboot
   health
   if [[ $1 == check-reboot ]]; then echo APTO_PARA_REINICIO; exit; fi
   # The operator grants each window locally; failed or delayed runs never widen it.
-  read -r begin end < /etc/duplika-semaphore-reboot.window || defer "sin ventana autorizada"
+  daily=/etc/duplika-semaphore-reboot.daily
+  if [[ -f $daily ]]; then
+    # Opt-in belongs to this machine. A copied file cannot authorize a different host.
+    [[ ! -L $daily && $(stat -c '%u:%a' "$daily") == 0:600 ]] || defer "política diaria inválida"
+    read -r target start stop extra < "$daily" || defer "política diaria incompleta"
+    [[ $target == "$(hostname -f)" && -z $extra ]] || defer "destino de política incorrecto"
+    [[ $start =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ && $stop =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || defer "horario inválido"
+    export TZ=America/Argentina/Buenos_Aires
+    today=$(date +%F)
+    begin=$(date -d "$today $start" +%s)
+    end=$(date -d "$today $stop" +%s)
+    stamp=/var/lib/duplika-semaphore-reboot.last
+    [[ ! -e $stamp || $(cat "$stamp") != "$today" ]] || defer "ya utilizado hoy"
+  else
+    read -r begin end < /etc/duplika-semaphore-reboot.window || defer "sin ventana autorizada"
+  fi
   [[ $begin =~ ^[0-9]{10}$ && $end =~ ^[0-9]{10}$ ]] || defer "ventana inválida"
   now=$(date +%s)
   (( begin <= now && now + 5 < end && end - begin <= 7200 )) || defer "fuera de ventana"
-  # Consume the one-time grant before submitting the reboot.
-  mv -T /etc/duplika-semaphore-reboot.window /etc/duplika-semaphore-reboot.window.used
+  if [[ -f $daily ]]; then
+    (umask 077; printf '%s\n' "$today" > "$stamp.tmp"; mv -T "$stamp.tmp" "$stamp")
+  else
+    mv -T /etc/duplika-semaphore-reboot.window /etc/duplika-semaphore-reboot.window.used
+  fi
   systemd-run --on-active=5s --unit=duplika-semaphore-reboot /usr/bin/systemctl reboot
   echo REINICIO_PROGRAMADO
 fi

@@ -1,5 +1,7 @@
 """Execute one restricted cPanel maintenance operation from the Semaphore runner."""
 import base64
+import fcntl
+import json
 from datetime import datetime, timedelta, timezone
 import os
 import pathlib
@@ -11,6 +13,9 @@ import time
 import urllib.request
 
 op, host, port, host_key, collection, preview = sys.argv[1:]
+fleet_round = op == "fleet-reboot"
+if fleet_round:
+    op = "reboot"
 if op == "update":
     if host != "benita.duplika.com":
         sys.exit("Destino de actualización no habilitado")
@@ -44,6 +49,19 @@ def last_event():
     with urllib.request.urlopen(req, timeout=20) as response:
         return int(response.read(64).strip())
 
+# All real reboots on the shared runner use the same persistent volume.
+if op == "reboot" and preview == "no":
+    state = pathlib.Path("/var/lib/semaphore/cpanel-reboot")
+    state.mkdir(mode=0o700, exist_ok=True)
+    lock = (state / "lock").open("a")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit("Otro reinicio está en curso")
+    pending = state / "pending.json"
+    if pending.exists():
+        sys.exit("Hay un reinicio anterior sin recuperación confirmada. Revisar " + str(pending))
+
 with tempfile.TemporaryDirectory() as tmp:
     key = pathlib.Path(tmp, "key")
     key.write_bytes(base64.b64decode(os.environ["CPANEL_OP_KEY"], validate=True))
@@ -76,19 +94,39 @@ with tempfile.TemporaryDirectory() as tmp:
     started = datetime.now(argentina)
     opening = started.replace(hour=5, minute=0, second=0, microsecond=0)
     closing = opening + timedelta(minutes=30)
-    retry_backup = ((city_reboot or host == "benita.duplika.com") and action == "reboot"
+    retry_backup = (not fleet_round and (city_reboot or host == "benita.duplika.com") and action == "reboot"
                     and opening <= started < closing)
     slots = [opening + timedelta(minutes=m) for m in (10, 20, 25)]
     while True:
         if retry_backup and datetime.now(argentina) >= closing:
             sys.exit("DIFERIDO: terminó la ventana de reinicio")
-        old_boot, _ = boot_info(inspect(remote("health")))
+        health_status = inspect(remote("health"))
+        old_boot, _ = boot_info(health_status)
+        if fleet_round and "POLITICA_RESPALDO_V2" not in health_status.splitlines():
+            if preview == "no":
+                sys.exit("Control local de respaldo pendiente")
+            print("SIMULACION PARCIAL: control local de respaldo pendiente", flush=True)
         https()
         if last_event() < time.time() - 1200:
             sys.exit("Telemetría previa fuera del umbral de 20 minutos")
         if retry_backup and datetime.now(argentina) >= closing:
             sys.exit("DIFERIDO: terminó la ventana de reinicio")
+        if action == "reboot":
+            if fleet_round and not opening <= datetime.now(argentina) < closing:
+                sys.exit("DIFERIDO: fuera de la ventana de flota")
+            # A killed runner or a broken SSH session must halt further reboots.
+            with pending.open("x") as marker:
+                json.dump({"host": host, "boot": old_boot}, marker)
+                marker.flush()
+                os.fsync(marker.fileno())
         result = remote(action)
+        if action == "reboot":
+            deferred = result.returncode == 75 and any(line.startswith("DIFERIDO: ") for line in result.stdout.splitlines())
+            if deferred or (result.returncode == 0 and "SIN_REINICIO" in result.stdout.splitlines()):
+                pending.unlink()
+            elif result.returncode == 0 and "REINICIO_PROGRAMADO" not in result.stdout.splitlines():
+                sys.exit("Respuesta de reinicio indeterminada; revisar el servidor")
+
         busy = re.search(r"^DIFERIDO: JetBackup tiene trabajo activo o pendiente \(\d+\)$",
                          result.stdout, re.M)
         if not (retry_backup and result.returncode == 75 and busy):
@@ -122,6 +160,7 @@ with tempfile.TemporaryDirectory() as tmp:
             time.sleep(30)
         else:
             sys.exit("Falta un evento de Better Stack posterior al arranque")
+        pending.unlink()
         print("REINICIO_VERIFICADO", new_boot, flush=True)
     elif op == "update":
         boot_info(inspect(remote("health")))

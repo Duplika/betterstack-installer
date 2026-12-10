@@ -1,0 +1,73 @@
+"""One daily cPanel reboot round, with explicit per-host enrollment."""
+from datetime import datetime, timedelta, timezone
+import fcntl
+import json
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+ARGENTINA = timezone(timedelta(hours=-3))
+SLOTS = (0, 10, 20, 25)
+
+
+def execute(hosts, simulate, now=lambda: datetime.now(ARGENTINA), sleep=time.sleep, run=subprocess.run):
+    start = now().replace(hour=5, minute=0, second=0, microsecond=0)
+    end = start + timedelta(minutes=30)
+    if not simulate and not start <= now() < end:
+        print("DIFERIDO: fuera de la ventana diaria")
+        return
+    unique = {h["host"] for h in hosts}
+    if len(unique) != len(hosts):
+        raise ValueError("Destino duplicado")
+    today = start.date().isoformat()
+    queue = sorted(hosts, key=lambda h: (h.get("priority_date") != today, h["host"]))
+    retry = []
+    for slot in SLOTS:
+        if slot:
+            if simulate or not retry:
+                break
+            at = start + timedelta(minutes=slot)
+            if now() >= at:
+                continue
+            sleep((at - now()).total_seconds())
+            queue, retry = retry, []
+        for host in queue:
+            if not simulate and now() >= end:
+                print("Ventana cerrada. Los pendientes se revisan mañana.")
+                return
+            name = host["host"]
+            if not host["enrolled"]:
+                print(name, "SIN HABILITAR", flush=True)
+                continue
+            real = not simulate and host.get("real") is True
+            day = host.get("only_date")
+            if real and day and day != today:
+                print(name, "FUERA DE FECHA", flush=True)
+                continue
+            args = [sys.executable, str(Path(__file__).with_name("run.py")), "fleet-reboot",
+                    name, str(host["port"]), host["key"], host["collection"], "no" if real else "yes"]
+            result = run(args, capture_output=True, text=True)
+            print(name, result.stdout, result.stderr, flush=True)
+            if result.returncode == 75:
+                if real and "DIFERIDO: JetBackup tiene trabajo activo o pendiente" in result.stdout:
+                    retry.append(host)
+                continue
+            if result.returncode:
+                if simulate:
+                    print(name, "SIN VERIFICAR", flush=True)
+                    continue
+                raise RuntimeError("Ronda detenida. Revisar " + name)
+    for host in retry:
+        print(host["host"], "DIFERIDO hasta la siguiente ventana")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] not in (["simulate"], ["apply"]):
+        raise SystemExit("Modo inválido")
+    if sys.argv[1] == "apply":
+        directory = Path("/var/lib/semaphore/cpanel-reboot")
+        directory.mkdir(mode=0o700, exist_ok=True)
+        lock = (directory / "round.lock").open("a")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    execute(json.load(sys.stdin), sys.argv[1] == "simulate")
