@@ -84,3 +84,18 @@ class MaintenanceTests(unittest.TestCase):
             ]:
                 path.write_text(body)
                 self.assertEqual(health.taskrun_outcome(path), expected)
+
+    def test_mailbox_io_requires_quota_for_the_same_account(self):
+        db = '/home/example/etc/example.test/mail.rcube.db'
+        error = (f'{db}: Cpanel::Exception::Database::Error/(XID abc123) The system received '
+                 f'an error from the “SQLite” database “{db}”: SQLITE_IOERR (disk I/O error)')
+        quota = '[date] warn [taskrun] /home/example/.cpanel/email_accounts.json.lock: Disk quota exceeded'
+        end = ['[Finished repair_roundcube_sqlite_17 (1.000 seconds)]', '[date]   100% complete',
+               '[Starting post]', '[Finished post (0.000 seconds)]']
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'taskrun.log'
+            for messages, ok in [([error, quota], True), ([error], False),
+                                 ([quota.replace('/example/', '/other/'), error], False),
+                                 ([error, quota, 'SQLITE_CORRUPT'], False)]:
+                path.write_text('\n'.join(['[Starting repair_roundcube_sqlite_17]', *messages, *end]))
+                self.assertEqual(health.taskrun_outcome(path)[2], ok)

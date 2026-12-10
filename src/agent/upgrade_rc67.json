@@ -9,5 +9,9 @@
   "memory_health_backport": {
     "identity.py": "3357c91872fd2c8f2b617970c18e5324bf0024fd060c126d496c2af6723e1e9b",
     "health.py": "45627a8a9747a53115b8678f4cfaa869e408e2bc91954d7bbf727002eb0fd867"
+  },
+  "roundcube_health_backport": {
+    "identity.py": "3357c91872fd2c8f2b617970c18e5324bf0024fd060c126d496c2af6723e1e9b",
+    "health.py": "d4a7a30e2e37ad37d9ecafd1ac107e17f294cdda6c3e28e8e0da77bf4761d8f1"
   }
 }

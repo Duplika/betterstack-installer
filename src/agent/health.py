@@ -46,9 +46,20 @@ ROUNDCUBE_TASK = 'repair_roundcube_sqlite_17'
 QUOTA_PATH = re.compile(r'/home\d*/([A-Za-z0-9_-]{1,32})/(?:\.cpanel/|etc/)')
 
 
+# A generic IOERR alone is ambiguous. Require the same database in both
+# positions of cPanel's exception and EDQUOT for its owner in this run.
+MAILBOX_IO = re.compile(
+    r'(?P<db>/home\d*/(?P<account>[a-z][a-z0-9_-]{0,31})/etc/'
+    r'(?:[\w.-]+/)?[\w.+-]+\.rcube\.db): Cpanel::Exception::Database::Error/'
+    r'\(XID [a-z0-9]+\) The system received an error from the “SQLite” database '
+    r'“(?P=db)”: (?:SQLITE_IOERR \(disk I/O error\)|SQLITE_CANTOPEN \(unable to open database file\))'
+)
+
+
 def taskrun_outcome(path):
     """Only positively identified quota errors can excuse a failed Roundcube task."""
     accounts = set()
+    mailbox_accounts = set()
     failures = []
     roundcube = False
     unexplained = False
@@ -76,6 +87,10 @@ def taskrun_outcome(path):
                 if account and re.search(r'(?:because of an error: |: )Disk quota exceeded\.?$', line):
                     accounts.add(account[1])
                     continue
+            mailbox = MAILBOX_IO.fullmatch(line) if roundcube else None
+            if mailbox:
+                mailbox_accounts.add(mailbox['account'])
+                continue
             if re.match(r'^\[[^\]]+\]\s+100% complete$', line):
                 reached_end = True
             finished = bool(re.fullmatch(r'\[Finished post \([\d.]+ seconds\)\]', line))
@@ -83,7 +98,7 @@ def taskrun_outcome(path):
                 roundcube = False
             # Perl stack frames are continuations. The exception itself is on the
             # unindented line, which must be accounted for independently.
-            if re.match(r'^\s+(?:at /|[\w:]+\(.*\) called at /)', line):
+            if re.match(r'^\s+(?:at /|[\w:]+\(.*\) called at /|eval \{\.\.\.\} called at /)', line):
                 continue
             if line == 'Roundcube SQLite recovery did not finish. See the mailbox errors in the update log.':
                 continue
@@ -107,6 +122,8 @@ def taskrun_outcome(path):
     other = next((name for name in failures if name != ROUNDCUBE_TASK), None)
     if other:
         return accounts, other, False
+    if mailbox_accounts - accounts:
+        return accounts, 'roundcube_sqlite_unconfirmed', False
     if unexplained or (failures and not accounts):
         return accounts, (failures or ['taskrun'])[0], False
     return accounts, None, completed
