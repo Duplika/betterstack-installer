@@ -1,4 +1,5 @@
 """Hourly maintenance observations; never patch, reboot or change services."""
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import json
 import os
@@ -41,18 +42,103 @@ def whm_reboot(runner, finder):
         return failed
 
 
+ROUNDCUBE_TASK = 'repair_roundcube_sqlite_17'
+QUOTA_PATH = re.compile(r'/home\d*/([A-Za-z0-9_-]{1,32})/(?:\.cpanel/|etc/)')
+
+
+def taskrun_outcome(path):
+    """Only positively identified quota errors can excuse a failed Roundcube task."""
+    accounts = set()
+    failures = []
+    roundcube = False
+    unexplained = False
+    finished = False
+    reached_end = False
+    with path.open('rb') as stream:
+        before = os.fstat(stream.fileno())
+        if before.st_size > 32 * 1024 * 1024:
+            return accounts, 'taskrun', False
+        for raw in stream:
+            if len(raw) > 65536:
+                unexplained = True
+                continue
+            line = raw.decode('utf-8', errors='replace').rstrip()
+            if not line:
+                continue
+            if line.startswith('[Starting '):
+                roundcube = line == f'[Starting {ROUNDCUBE_TASK}]'
+            failed = re.fullmatch(r'\[[^\]]+\]\s+W Failed to perform ([\w-]+)', line)
+            if failed:
+                failures.append(failed[1])
+                continue
+            if roundcube and 'Disk quota exceeded' in line and not line.startswith((' ', '\t')):
+                account = QUOTA_PATH.search(line)
+                if account and re.search(r'(?:because of an error: |: )Disk quota exceeded\.?$', line):
+                    accounts.add(account[1])
+                    continue
+            if re.match(r'^\[[^\]]+\]\s+100% complete$', line):
+                reached_end = True
+            finished = bool(re.fullmatch(r'\[Finished post \([\d.]+ seconds\)\]', line))
+            if roundcube and (line.startswith('[Finished ') or '[Finished '+ROUNDCUBE_TASK+']' in line):
+                roundcube = False
+            # Perl stack frames are continuations. The exception itself is on the
+            # unindented line, which must be accounted for independently.
+            if re.match(r'^\s+(?:at /|[\w:]+\(.*\) called at /)', line):
+                continue
+            if line == 'Roundcube SQLite recovery did not finish. See the mailbox errors in the update log.':
+                continue
+            if line == f'Failed to perform.[Finished {ROUNDCUBE_TASK}]':
+                continue
+            if re.fullmatch(r'\[[^\]]+\]\s+W post relies on '+ROUNDCUBE_TASK+r'\. However, '+ROUNDCUBE_TASK+r' has not run, and the upgrade process is past the point of no return\. The upgrade will continue\.',line):
+                continue
+            if re.fullmatch(r'\[[^\]]+\]\s+The Administrator will be notified to review this output when this script completes', line):
+                continue
+            if roundcube and not (
+                line == "Already performed." or
+                line == f'[Starting {ROUNDCUBE_TASK}]'
+                or re.fullmatch(r'(?:Running|Completed) Task: .{0,2}'+ROUNDCUBE_TASK+r'.{0,2}(?: in [\d.]+ second\(s\))?\.', line)
+            ):
+                unexplained = True
+            if re.search(r'Exception::|SQLITE_[A-Z]+|\b(?:error|fatal|failed|unable|denied)\b|^\[[^\]]+\]\s+[EFW]\s', line, re.I):
+                unexplained = True
+        after = os.fstat(stream.fileno())
+    stable = (before.st_size, before.st_mtime_ns) == (after.st_size, after.st_mtime_ns)
+    completed = reached_end and finished and stable
+    other = next((name for name in failures if name != ROUNDCUBE_TASK), None)
+    if other:
+        return accounts, other, False
+    if unexplained or (failures and not accounts):
+        return accounts, (failures or ['taskrun'])[0], False
+    return accounts, None, completed
+
+
+def companion_taskrun(directory, sanity_time):
+    # cPanel launches taskrun from its final sanity-check step. Only pair a
+    # unique timestamped file at that boundary, never the newest arbitrary log.
+    if not sanity_time:
+        return None
+    stamp = datetime.strptime(sanity_time, '%Y-%m-%d %H:%M:%S %z').astimezone(timezone.utc)
+    paths = [directory / (stamp + timedelta(seconds=i)).strftime('taskrun-%Y%m%d%H%M%S.log') for i in range(3)]
+    found = [path for path in paths if path.is_file() and not path.is_symlink()]
+    return found[0] if len(found) == 1 else None
+
+
 def maintenance_run(path):
     # A bounded scan must never certify a partial log as successful.
     flags = set()
     task = None
     quota_accounts = set()
     quota_cleanup = False
+    sanity_time = None
     with path.open('rb') as stream:
         stat = os.fstat(stream.fileno())
         if stat.st_size > 32 * 1024 * 1024:
             return {'status': 'unknown', 'at': int(stat.st_mtime)}
         for raw in stream:
             line = raw[:16384].decode('utf-8', errors='replace')
+            sanity = re.fullmatch(r'\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} [+-]\d{4})\]\s+Running sanity check scripts\s*', line)
+            if sanity:
+                sanity_time = sanity[1]
             # Only the explicit account cache EDQUOT and its own cleanup summary
             # are recoverable. A separate error in the same run still wins.
             nested = re.match(r'^\[[^\]]+\]\s+\[/usr/local/cpanel/scripts/updatenow\]\s+\[\d+\]\s+(?:([WEF])\s+)?(.*)', line)
@@ -82,6 +168,17 @@ def maintenance_run(path):
             if re.match(r'^\[[^\]]+\]\s+(?:cPanel update completed|Completed all updates)\s*$', line):
                 flags.add('complete')
         changed = stat.st_size != os.fstat(stream.fileno()).st_size
+    companion = companion_taskrun(path.parent, sanity_time)
+    if companion:
+        accounts, failure, completed = taskrun_outcome(companion)
+        quota_accounts.update(accounts)
+        if failure:
+            flags.add('error')
+            task = task or failure
+        elif completed and not changed:
+            flags.add('complete')
+        else:
+            flags.discard('complete')
     status = 'incomplete'
     if 'error' in flags:
         status = 'failed'

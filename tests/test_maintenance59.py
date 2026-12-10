@@ -70,3 +70,17 @@ class MaintenanceTests(unittest.TestCase):
                         self.assertEqual(result['quota_accounts'], ['example'])
                     if 'update-packages' in body:
                         self.assertEqual(result['task'], 'update-packages')
+
+    def test_roundcube_already_performed(self):
+        start = '[Starting repair_roundcube_sqlite_17]\nAlready performed.\n'
+        close = '[Finished repair_roundcube_sqlite_17 (0.000 seconds)]\n'
+        end = '[date]   100% complete\n[Starting post]\n[Finished post (0.000 seconds)]\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'taskrun.log'
+            for body, expected in [
+                (start + close + end, (set(), None, True)),
+                (start + close, (set(), None, False)),
+                (start + 'SQLITE_ERROR\n' + close + end, (set(), 'taskrun', False)),
+            ]:
+                path.write_text(body)
+                self.assertEqual(health.taskrun_outcome(path), expected)

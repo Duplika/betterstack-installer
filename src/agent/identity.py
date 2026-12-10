@@ -326,6 +326,13 @@ def status(publish=False, quiet=False):
     observer = None
     if meta['config_path'] == '/etc/duplika-betterstack-cloudlinux/vector.json':
         observer = observer_health(meta)
+        if 'memory_exporter' in config.get('sources', {}):
+            # Vector emits this marker after assembling all four memory gauges.
+            sample = health.proc_memory_sample(meta['target'], time.time() - 600)
+            if sample is None:
+                observer['degraded_components'].append('memory_exporter')
+                if observer['status'] == 'ok':
+                    observer['status'] = 'degraded'
         checks['observer_heartbeat:' + observer['heartbeat']] = observer['heartbeat'] == 'fresh'
     if meta.get('storage_observer'):
         try:
