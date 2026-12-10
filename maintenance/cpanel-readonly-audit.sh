@@ -40,4 +40,8 @@ if systemctl is-active --quiet "$unit"; then
 else
   echo "$unit inactivo"; errors=1
 fi
+# Keep package and service checks usable if JetBackup is absent or unavailable.
+if jb_version=$(timeout 20 /usr/bin/jetbackup5 --version 2>/dev/null); then
+  printf '%s\n' "$jb_version" | sed -n '/^JetBackup - Base /{p;q;}'
+fi
 exit "$errors"
