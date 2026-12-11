@@ -45,8 +45,25 @@ def jetapps_update(lines):
     return f"Sin verificar (instalada superior a {offers[0]} en {tier})"
 
 
-def fleet_row(host, audit, telemetry, error, backup_contract=""):
+def cpanel_report(lines, minimum):
+    versions = [line[8:].strip() for line in lines if line.startswith("cPanel: ")]
+    pattern = r"(?:11\.)?([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})"
+    target = re.fullmatch(pattern, str(minimum))
+    if not target:
+        raise ValueError("cpanel_min_version debe tener el formato 138.0.40")
+    current = re.fullmatch(pattern, versions[0]) if len(versions) == 1 else None
+    if not current:
+        return "—", "Sin verificar"
+    installed = tuple(map(int, current[1].split(".")))
+    required = tuple(map(int, target[1].split(".")))
+    return current[1], "Cumple" if installed >= required else "Pendiente"
+
+
+def fleet_row(host, audit, telemetry, error, backup_contract="", minimum=None):
     lines = (audit or {}).get("stdout_lines", [])
+    if minimum is None:
+        minimum = "138.0.40"
+    cpanel, status = cpanel_report(lines, minimum)
     packages = "Sin verificar"
     if "Paquetes al día" in lines:
         packages = "Al día"
@@ -63,6 +80,7 @@ def fleet_row(host, audit, telemetry, error, backup_contract=""):
         backup = "Sin respaldo contratado"
         offer = "No aplica"
     return dict(servidor=host, paquetes=packages, reinicio=reboot,
+                cpanel=cpanel, cpanel_estado=status, cpanel_minimo=minimum,
                 jetbackup=backup, jetbackup_actualizacion=offer,
                 vector=(version + " activo" if active and version else "Sin verificar"),
                 telemetria=telemetry or "Sin verificar", error=error or "")

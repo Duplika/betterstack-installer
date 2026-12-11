@@ -4,6 +4,12 @@ export LC_ALL=C
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 errors=0
 echo "Servidor: $(hostname -f) | Kernel: $(uname -r)"
+cpanel_version=$(cat /usr/local/cpanel/version 2>/dev/null) || cpanel_version=""
+if [[ $cpanel_version =~ ^(11\.)?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "cPanel: ${cpanel_version#11.}"
+else
+  echo "cPanel: Sin verificar"
+fi
 echo "Actualizaciones disponibles:"
 if command -v dnf >/dev/null; then
   packages=dnf

@@ -24,7 +24,7 @@
                 mode: "0600"
               delegate_to: localhost
 
-            - name: Consultar paquetes, reinicio y Vector
+            - name: Consultar cPanel, paquetes, reinicio y Vector
               ansible.builtin.raw: cpanel-audit
               vars:
                 ansible_ssh_common_args: >-
@@ -119,7 +119,7 @@
 
     - name: Preparar el resultado por servidor
       ansible.builtin.set_fact:
-        fleet_result: "{{ inventory_hostname | fleet_row(audit | default({}), fleet_telemetry | default(''), fleet_error | default(''), backup_contract | default('')) }}"
+        fleet_result: "{{ inventory_hostname | fleet_row(audit | default({}), fleet_telemetry | default(''), fleet_error | default(''), backup_contract | default(''), cpanel_min_version | default(none)) }}"
 
     - name: Simular la actualización de JetBackup con el resultado de la auditoría
       vars:
@@ -147,10 +147,14 @@
       run_once: true
       ansible.builtin.debug:
         msg: |-
-          Servidor | Paquetes | Reinicio | Vector | JetBackup (base / panel / canal / parche) | Actualización JetBackup | Telemetría Better Stack | Error
+          {% set results = ansible_play_hosts_all | map('extract', hostvars, 'fleet_result') | sort(attribute='servidor') | list %}
+          cPanel mínimo {{ results[0].cpanel_minimo }}
+          Pendientes de cPanel | {{ results | selectattr('cpanel_estado', 'equalto', 'Pendiente') | map(attribute='servidor') | join(', ') or '—' }}
+          cPanel sin verificar | {{ results | selectattr('cpanel_estado', 'equalto', 'Sin verificar') | map(attribute='servidor') | join(', ') or '—' }}
+          Servidor | cPanel | Estado cPanel | Paquetes | Reinicio | Vector | JetBackup (base / integración / canal / parche) | Actualización JetBackup | Telemetría Better Stack | Error
           {% for host in ansible_play_hosts_all | sort %}
           {% set r = hostvars[host].fleet_result %}
-          {{ host }} | {{ r.paquetes }} | {{ r.reinicio }} | {{ r.vector }} | {{ r.jetbackup }} | {{ r.jetbackup_actualizacion }} | {{ r.telemetria }} | {{ r.error or '—' }}
+          {{ host }} | {{ r.cpanel }} | {{ r.cpanel_estado }} | {{ r.paquetes }} | {{ r.reinicio }} | {{ r.vector }} | {{ r.jetbackup }} | {{ r.jetbackup_actualizacion }} | {{ r.telemetria }} | {{ r.error or '—' }}
           {% endfor %}
 
     - name: Marcar las comprobaciones incompletas
