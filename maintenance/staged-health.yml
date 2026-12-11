@@ -1,0 +1,88 @@
+---
+- name: Comprobar el acceso de salud de sem_update desde el runner
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Seleccionar los compartidos y VPS incorporados en modo de comprobación
+      ansible.builtin.set_fact:
+        targets: >-
+          {%- set result = [] -%}
+          {%- for alias in groups['compartidos'] if alias not in ['benita','campo','bumu','gracia','luna'] -%}
+          {%- set h = hostvars[alias] -%}
+          {%- set _ = result.append(dict(host=h.ansible_host, port=h.ansible_port, key=h.audit_host_key)) -%}
+          {%- endfor -%}
+          {%- for v in reboot_verified_vps if v.enrolled and v.host not in ['cloud.ciudad-muebles.com.ar','cloud.distribuidorafresh.com.ar'] -%}
+          {%- set _ = result.append(dict(host=v.host, port=v.port, key=v.key)) -%}
+          {%- endfor -%}
+          {{ result }}
+
+    - ansible.builtin.assert:
+        that:
+          - targets | length == 15
+          - targets | map(attribute='host') | unique | length == 15
+          - lookup('env','CPANEL_OP_KEY') | length > 0
+
+    - ansible.builtin.tempfile:
+        state: directory
+      register: scratch
+      check_mode: false
+
+    - block:
+        - name: Cargar la identidad restringida del proyecto
+          ansible.builtin.copy:
+            content: "{{ lookup('env', 'CPANEL_OP_KEY') | b64decode }}"
+            dest: "{{ scratch.path }}/key"
+            mode: '0600'
+          no_log: true
+
+        - name: Usar las claves de servidor verificadas en el inventario
+          ansible.builtin.copy:
+            dest: "{{ scratch.path }}/known_hosts"
+            mode: '0600'
+            content: |
+              {% for h in targets %}
+              {{ h.host if h.port | int == 22 else '[' ~ h.host ~ ']:' ~ h.port }} {{ h.key }}
+              {% endfor %}
+
+        - name: Verificar identidad del servidor y salud mediante el único comando permitido
+          ansible.builtin.command:
+            argv:
+              - ssh
+              - -F
+              - /dev/null
+              - -T
+              - -i
+              - "{{ scratch.path }}/key"
+              - -p
+              - "{{ item.port | string }}"
+              - -o
+              - BatchMode=yes
+              - -o
+              - IdentitiesOnly=yes
+              - -o
+              - StrictHostKeyChecking=yes
+              - -o
+              - GlobalKnownHostsFile=/dev/null
+              - -o
+              - "UserKnownHostsFile={{ scratch.path }}/known_hosts"
+              - -o
+              - ConnectTimeout=10
+              - -o
+              - ServerAliveInterval=10
+              - -o
+              - ServerAliveCountMax=2
+              - "sem_update@{{ item.host }}"
+              - health
+          changed_when: false
+          register: result
+          failed_when: >-
+            result.rc != 0 or ('SOLO_COMPROBACION ' ~ item.host) not in result.stdout_lines
+            or not (result.stdout is regex('(?m)^SALUD_OK [0-9a-f-]{36} [0-9]+$'))
+          loop: "{{ targets }}"
+          loop_control:
+            label: "{{ item.host }}"
+      always:
+        - ansible.builtin.file:
+            path: "{{ scratch.path }}"
+            state: absent
+      check_mode: false
