@@ -19,7 +19,8 @@ if fleet_round:
     op = "reboot"
 install = op in ("update", "jetbackup")
 if install:
-    if host not in {"benita.duplika.com", "campo.duplika.com", "cloud.ciudad-muebles.com.ar"}:
+    if host not in {"benita.duplika.com", "campo.duplika.com", "cloud.ciudad-muebles.com.ar",
+                    "bumu.duplika.com", "gracia.duplika.com", "luna.duplika.com"}:
         sys.exit("Destino de actualización no habilitado")
     if preview != "yes" and os.environ.get("SEMAPHORE_WORKFLOW_ID") != "1":
         sys.exit("La actualización requiere el workflow aprobado del piloto")
