@@ -12,6 +12,7 @@ health() {
     services=(exim dovecot cpanel "$collector" imunify360)
   fi
   for service in "${services[@]}"; do systemctl is-active --quiet "$service"; done
+  echo ACTUALIZACION_CON_RESPALDO_V1
   echo POLITICA_RESPALDO_V2
   echo "SALUD_OK $(cat /proc/sys/kernel/random/boot_id) $(awk '$1=="btime"{print $2}' /proc/stat)"
 }
@@ -36,7 +37,7 @@ guard() {
     select(.success == 1) | [.data.statistics.total_backup_jobs_running,.data.queue_summary.processing,.data.queue_summary.pending] |
     if all(.[];type=="number" and . >= 0) then add else error("estado incompleto") end') || defer "estado de JetBackup desconocido"
   [[ $state == 0 ]] || defer "JetBackup tiene trabajo activo o pendiente ($state)"
-  if [[ $1 == reboot && ( -f /etc/duplika-semaphore-reboot.daily || -f /etc/duplika-semaphore-backup-job ) ]]; then
+  if [[ $1 == update || ( $1 == reboot && ( -f /etc/duplika-semaphore-reboot.daily || -f /etc/duplika-semaphore-backup-job ) ) ]]; then
     check_daily_backup
   elif [[ $1 == reboot || $(hostname -f) == cloud.ciudad-muebles.com.ar ]]; then
     local job item recent=0
