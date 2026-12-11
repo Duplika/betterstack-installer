@@ -9,6 +9,10 @@
   vars:
     operation: "{{ hostvars[groups.seleccion_piloto[0]].pilot_operation }}"
     reports: "{{ groups.seleccion_piloto | map('extract', hostvars, 'fleet_result') | list }}"
+    candidates: >-
+      {{ (reports | selectattr('paquetes','equalto','Pendientes') | list)
+         if operation == 'update' else
+         (reports | selectattr('jetbackup_actualizacion','match','^Disponible ') | list) }}
   tasks:
     - name: Exigir una revisión concluyente de cada destino
       ansible.builtin.assert:
@@ -21,5 +25,13 @@
     - name: Confirmar que hay actualizaciones aplicables al lote
       ansible.builtin.assert:
         that:
-          - (reports | selectattr('paquetes','equalto','Pendientes') | list | length > 0) if operation == 'update' else (reports | selectattr('jetbackup_actualizacion','match','^Disponible ') | list | length > 0)
+          - candidates | length > 0
         fail_msg: El lote está al día. No se requiere aprobación.
+    - name: Entregar a la aprobación solo la operación y los servidores pendientes
+      ansible.builtin.set_stats:
+        per_host: false
+        data:
+          maintenance_plan: "{{ operation }}:{{ candidates | map(attribute='servidor') | join(',') }}"
+    - name: Mostrar el lote que recibirá la instalación
+      ansible.builtin.debug:
+        msg: "{{ operation }} · {{ candidates | map(attribute='servidor') | join(', ') }}"
