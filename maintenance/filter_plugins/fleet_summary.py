@@ -45,7 +45,7 @@ def jetapps_update(lines):
     return f"Sin verificar (instalada superior a {offers[0]} en {tier})"
 
 
-def fleet_row(host, audit, telemetry, error):
+def fleet_row(host, audit, telemetry, error, backup_contract=""):
     lines = (audit or {}).get("stdout_lines", [])
     packages = "Sin verificar"
     if "Paquetes al día" in lines:
@@ -55,8 +55,15 @@ def fleet_row(host, audit, telemetry, error):
     reboot = next((s[9:] for s in lines if s.startswith("Reinicio: ")), "Sin verificar")
     version = next((s.split()[1] for s in lines if re.match(r"^vector \S+", s)), "")
     active = any(s.endswith(".service activo") for s in lines)
+    backup = jetbackup_report(lines)
+    offer = jetapps_update(lines)
+    if backup_contract == "none" and not error and not any(
+        line.startswith(("JetBackup - Base ", "JetApps ")) for line in lines
+    ):
+        backup = "Sin respaldo contratado"
+        offer = "No aplica"
     return dict(servidor=host, paquetes=packages, reinicio=reboot,
-                jetbackup=jetbackup_report(lines), jetbackup_actualizacion=jetapps_update(lines),
+                jetbackup=backup, jetbackup_actualizacion=offer,
                 vector=(version + " activo" if active and version else "Sin verificar"),
                 telemetria=telemetry or "Sin verificar", error=error or "")
 
