@@ -1,14 +1,11 @@
 ---
+- import_playbook: pilot-selection.yml
 - name: Actualizar paquetes en el piloto cPanel
-  hosts: "{{ maintenance_target | default('benita') }}"
+  hosts: seleccion_piloto
   gather_facts: false
   serial: 1
   any_errors_fatal: true
   tasks:
-    - name: Validar destino habilitado para el piloto
-      ansible.builtin.assert:
-        that: inventory_hostname in ['benita']
-
     - name: Ejecutar la operación y verificar servicios desde el runner
       delegate_to: localhost
       check_mode: false
@@ -16,7 +13,7 @@
         argv:
           - python3
           - "{{ playbook_dir }}/operations/run.py"
-          - update
+          - "{{ pilot_operation }}"
           - "{{ ansible_host }}"
           - "{{ ansible_port | string }}"
           - "{{ audit_host_key }}"
