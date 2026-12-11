@@ -45,12 +45,15 @@ def execute(hosts, simulate, now=lambda: datetime.now(ARGENTINA), sleep=time.sle
             if real and day and day != today:
                 print(name, "FUERA DE FECHA", flush=True)
                 continue
-            args = [sys.executable, str(Path(__file__).with_name("run.py")), "fleet-reboot",
+            args = [sys.executable, str(Path(__file__).with_name("run.py")), "fleet-vps-reboot" if host.get("vps") is True else "fleet-reboot",
                     name, str(host["port"]), host["key"], host["collection"], "no" if real else "yes"]
             result = run(args, capture_output=True, text=True)
             print(name, result.stdout, result.stderr, flush=True)
             if result.returncode == 75:
-                if real and "DIFERIDO: JetBackup tiene trabajo activo o pendiente" in result.stdout:
+                if real and any(reason in result.stdout for reason in (
+                    "DIFERIDO: JetBackup tiene trabajo activo o pendiente",
+                    "DIFERIDO: el respaldo diario aún no terminó hoy",
+                )):
                     retry.append(host)
                 continue
             if result.returncode:
