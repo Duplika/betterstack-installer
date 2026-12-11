@@ -17,11 +17,12 @@ vps_round = op == "fleet-vps-reboot"
 fleet_round = vps_round or op == "fleet-reboot"
 if fleet_round:
     op = "reboot"
-if op == "update":
-    if host != "benita.duplika.com":
+install = op in ("update", "jetbackup")
+if install:
+    if host not in {"benita.duplika.com", "campo.duplika.com", "cloud.ciudad-muebles.com.ar"}:
         sys.exit("Destino de actualización no habilitado")
     if os.environ.get("SEMAPHORE_WORKFLOW_ID") != "1":
-        sys.exit("La actualización requiere el workflow aprobado de Benita")
+        sys.exit("La actualización requiere el workflow aprobado del piloto")
     if not re.fullmatch(r"[1-9][0-9]*", os.environ.get("SEMAPHORE_WORKFLOW_RUN_ID", "")):
         sys.exit("Falta el identificador de ejecución del workflow")
     if preview == "yes":
@@ -31,7 +32,7 @@ if preview not in ("yes", "no"):
 city_reboot = op == "reboot" and host == "cloud.ciudad-muebles.com.ar"
 if vps_round and not re.fullmatch(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", host):
     sys.exit("Dominio de VPS inválido")
-if not (city_reboot or vps_round) and (op not in ("update", "reboot") or not re.fullmatch(r"[a-z0-9-]+\.duplika\.com", host)):
+if not (install or city_reboot or vps_round) and (op not in ("update", "reboot") or not re.fullmatch(r"[a-z0-9-]+\.duplika\.com", host)):
     sys.exit("Destino u operación inválidos")
 if not re.fullmatch(r"t[0-9]+_[a-z0-9_]+_logs", collection):
     sys.exit("Colección inválida")
@@ -43,8 +44,8 @@ def https():
 
 def last_event():
     auth = os.environ["BETTERSTACK_SQL_USER"] + ":" + os.environ["BETTERSTACK_SQL_PASSWORD"]
-    table = collection[:-5] + "_metrics" if city_reboot or vps_round else collection
-    metric_filter = " AND name = 'uptime'" if city_reboot or vps_round else ""
+    table = collection[:-5] + "_metrics" if host == "cloud.ciudad-muebles.com.ar" or vps_round else collection
+    metric_filter = " AND name = 'uptime'" if host == "cloud.ciudad-muebles.com.ar" or vps_round else ""
     query = ("SELECT toUnixTimestamp(max(dt)) FROM remote(" + table + ") "
              "WHERE dt BETWEEN now() - INTERVAL 30 MINUTE AND now()" + metric_filter + " FORMAT TabSeparated")
     req = urllib.request.Request("https://us-west-2a-connect.betterstackdata.com/", query.encode(),
@@ -75,7 +76,7 @@ with tempfile.TemporaryDirectory() as tmp:
            "-o", "IdentitiesOnly=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=20",
            "-o", "ServerAliveCountMax=3", "-o", "StrictHostKeyChecking=yes", "-o",
            "GlobalKnownHostsFile=/dev/null", "-o", "UserKnownHostsFile=" + str(known),
-           "sem_" + op + "@" + host]
+           ("sem_update" if install else "sem_reboot") + "@" + host]
     def remote(cmd):
         return subprocess.run(ssh + [cmd], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     def inspect(result):
@@ -105,7 +106,7 @@ with tempfile.TemporaryDirectory() as tmp:
             sys.exit("DIFERIDO: terminó la ventana de reinicio")
         health_status = inspect(remote("health"))
         old_boot, _ = boot_info(health_status)
-        if op == "update" and "ACTUALIZACION_CON_RESPALDO_V1" not in health_status.splitlines():
+        if install and "ACTUALIZACION_CON_RESPALDO_V1" not in health_status.splitlines():
             sys.exit("El control local de actualización requiere verificar el respaldo diario")
         if fleet_round and "POLITICA_RESPALDO_V2" not in health_status.splitlines():
             sys.exit("Control local de respaldo pendiente")
@@ -165,7 +166,9 @@ with tempfile.TemporaryDirectory() as tmp:
             sys.exit("Falta un evento de Better Stack posterior al arranque")
         pending.unlink()
         print("REINICIO_VERIFICADO", new_boot, flush=True)
-    elif op == "update":
+    elif install:
+        if not {"ACTUALIZADO", "AL_DIA"}.intersection(output.splitlines()):
+            sys.exit("El servidor no confirmó el resultado de la instalación")
         boot_info(inspect(remote("health")))
         https()
         if last_event() < time.time() - 1200:
