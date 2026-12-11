@@ -21,12 +21,10 @@ install = op in ("update", "jetbackup")
 if install:
     if host not in {"benita.duplika.com", "campo.duplika.com", "cloud.ciudad-muebles.com.ar"}:
         sys.exit("Destino de actualización no habilitado")
-    if os.environ.get("SEMAPHORE_WORKFLOW_ID") != "1":
+    if preview != "yes" and os.environ.get("SEMAPHORE_WORKFLOW_ID") != "1":
         sys.exit("La actualización requiere el workflow aprobado del piloto")
-    if not re.fullmatch(r"[1-9][0-9]*", os.environ.get("SEMAPHORE_WORKFLOW_RUN_ID", "")):
+    if preview != "yes" and not re.fullmatch(r"[1-9][0-9]*", os.environ.get("SEMAPHORE_WORKFLOW_RUN_ID", "")):
         sys.exit("Falta el identificador de ejecución del workflow")
-    if preview == "yes":
-        sys.exit("Usar la auditoría para listar paquetes sin actualizar")
 if preview not in ("yes", "no"):
     sys.exit("Modo de ejecución inválido")
 city_reboot = op == "reboot" and host == "cloud.ciudad-muebles.com.ar"
@@ -113,6 +111,9 @@ with tempfile.TemporaryDirectory() as tmp:
         https()
         if last_event() < time.time() - 1200:
             sys.exit("Telemetría previa fuera del umbral de 20 minutos")
+        if install and preview == "yes":
+            print("ACCESO_VERIFICADO", host, "· salud, HTTPS y telemetría")
+            sys.exit(0)
         if retry_backup and datetime.now(argentina) >= closing:
             sys.exit("DIFERIDO: terminó la ventana de reinicio")
         if action == "reboot":
