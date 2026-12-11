@@ -13,7 +13,8 @@ import time
 import urllib.request
 
 op, host, port, host_key, collection, preview = sys.argv[1:]
-fleet_round = op == "fleet-reboot"
+vps_round = op == "fleet-vps-reboot"
+fleet_round = vps_round or op == "fleet-reboot"
 if fleet_round:
     op = "reboot"
 if op == "update":
@@ -28,7 +29,9 @@ if op == "update":
 if preview not in ("yes", "no"):
     sys.exit("Modo de ejecución inválido")
 city_reboot = op == "reboot" and host == "cloud.ciudad-muebles.com.ar"
-if not city_reboot and (op not in ("update", "reboot") or not re.fullmatch(r"[a-z0-9-]+\.duplika\.com", host)):
+if vps_round and not re.fullmatch(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", host):
+    sys.exit("Dominio de VPS inválido")
+if not (city_reboot or vps_round) and (op not in ("update", "reboot") or not re.fullmatch(r"[a-z0-9-]+\.duplika\.com", host)):
     sys.exit("Destino u operación inválidos")
 if not re.fullmatch(r"t[0-9]+_[a-z0-9_]+_logs", collection):
     sys.exit("Colección inválida")
@@ -40,8 +43,8 @@ def https():
 
 def last_event():
     auth = os.environ["BETTERSTACK_SQL_USER"] + ":" + os.environ["BETTERSTACK_SQL_PASSWORD"]
-    table = collection[:-5] + "_metrics" if city_reboot else collection
-    metric_filter = " AND name = 'uptime'" if city_reboot else ""
+    table = collection[:-5] + "_metrics" if city_reboot or vps_round else collection
+    metric_filter = " AND name = 'uptime'" if city_reboot or vps_round else ""
     query = ("SELECT toUnixTimestamp(max(dt)) FROM remote(" + table + ") "
              "WHERE dt BETWEEN now() - INTERVAL 30 MINUTE AND now()" + metric_filter + " FORMAT TabSeparated")
     req = urllib.request.Request("https://us-west-2a-connect.betterstackdata.com/", query.encode(),

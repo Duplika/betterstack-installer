@@ -6,12 +6,25 @@ health() {
   systemctl is-active --quiet httpd
   mysqladmin --connect-timeout=5 ping --silent
   local services=(exim dovecot cpanel duplika-betterstack-cloudlinux)
-  if [[ $(hostname -f) == cloud.ciudad-muebles.com.ar ]]; then
+  if [[ $(hostname -f) != *.duplika.com ]]; then
     services=(exim dovecot cpanel vector imunify360)
   fi
   for service in "${services[@]}"; do systemctl is-active --quiet "$service"; done
   echo POLITICA_RESPALDO_V2
   echo "SALUD_OK $(cat /proc/sys/kernel/random/boot_id) $(awk '$1=="btime"{print $2}' /proc/stat)"
+}
+check_daily_backup() {
+  local config=/etc/duplika-semaphore-backup-job job ended epoch now midnight
+  [[ -f $config && ! -L $config && $(stat -c '%u:%a' "$config") == 0:600 ]] || defer "falta configurar el respaldo diario"
+  read -r job < "$config" && [[ $job =~ ^[[:xdigit:]]{24}$ ]] || defer "identificador de respaldo inválido"
+  ended=$(timeout -k 5 45 jetbackup5api -F listLogs -D "find[type]=1&find[info.ID]=$job&sort[start_time]=-1&limit=1" -O json |
+    jq -er --arg id "$job" 'select(.success == 1) | .data.logs | select(length == 1) | .[0] |
+      select(.type == 1 and .info.ID == $id and .status == 1 and (.info["Total Accounts"] | tonumber) > 0) |
+      .end_time | strings | select(length > 0)') || defer "el último respaldo diario no terminó correctamente"
+  epoch=$(date -d "$ended" +%s) || defer "fecha de respaldo inválida"
+  now=$(date +%s)
+  midnight=$(TZ=America/Argentina/Buenos_Aires date -d 'today 00:00' +%s)
+  (( epoch >= midnight && epoch <= now )) || defer "el respaldo diario aún no terminó hoy"
 }
 guard() {
   for name in dnf yum rpm upcp; do pgrep -x "$name" >/dev/null && defer "$name en ejecución"; done
@@ -21,7 +34,9 @@ guard() {
     select(.success == 1) | [.data.statistics.total_backup_jobs_running,.data.queue_summary.processing,.data.queue_summary.pending] |
     if all(.[];type=="number" and . >= 0) then add else error("estado incompleto") end') || defer "estado de JetBackup desconocido"
   [[ $state == 0 ]] || defer "JetBackup tiene trabajo activo o pendiente ($state)"
-  if [[ $1 == reboot || $(hostname -f) == cloud.ciudad-muebles.com.ar ]]; then
+  if [[ $1 == reboot && ( -f /etc/duplika-semaphore-reboot.daily || -f /etc/duplika-semaphore-backup-job ) ]]; then
+    check_daily_backup
+  elif [[ $1 == reboot || $(hostname -f) == cloud.ciudad-muebles.com.ar ]]; then
     local job item recent=0
     while IFS= read -r job; do
       tail -20 "$job" | grep -q 'Sending backup job completed alert' || continue

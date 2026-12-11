@@ -4,7 +4,7 @@
   throttle: 3
   gather_facts: false
   vars:
-    usar_uptime: "{{ inventory_hostname == 'ciudad_muebles' and inventory_hostname in groups.get('vps_cpanel_verificados', []) }}"
+    usar_uptime: "{{ inventory_hostname in groups.get('vps_cpanel_verificados', []) }}"
     coleccion_metricas: "{{ audit_log_collection | regex_replace('_logs$', '_metrics') }}"
   tasks:
     - name: Comprobar el servidor y conservar el motivo de cualquier fallo

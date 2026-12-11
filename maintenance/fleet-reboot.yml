@@ -14,7 +14,10 @@
               enrolled=name in (reboot_verified_shared | default(['benita', 'campo'])),
               real=name in (reboot_active_shared | default([])))) -%}
           {%- endfor -%}
-          {{ targets + (reboot_verified_vps | default([])) }}
+          {%- for v in reboot_verified_vps | default([]) -%}
+          {%- set _ = targets.append(v | combine({'vps': true})) -%}
+          {%- endfor -%}
+          {{ targets }}
 
     - name: Ejecutar la ronda en el runner
       ansible.builtin.command:
