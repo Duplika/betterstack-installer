@@ -11,7 +11,7 @@
         that:
           - aliases | length > 0
           - aliases | unique | length == aliases | length
-          - aliases | difference(['benita', 'campo', 'ciudad_muebles']) | length == 0
+          - aliases | difference(['benita', 'campo', 'ciudad_muebles', 'bumu', 'gracia', 'luna']) | length == 0
           - plan.split(':') | length == 2
           - plan.split(':')[0] in ['update','jetbackup']
           - aliases | difference(groups['all'] + ['ciudad_muebles']) | length == 0
