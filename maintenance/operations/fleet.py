@@ -2,6 +2,8 @@
 from datetime import datetime, timedelta, timezone
 import fcntl
 import json
+import os
+from zoneinfo import ZoneInfo
 from pathlib import Path
 import subprocess
 import sys
@@ -12,14 +14,25 @@ SLOTS = (0, 10, 20, 25)
 
 
 def execute(hosts, simulate, now=lambda: datetime.now(ARGENTINA), sleep=time.sleep, run=subprocess.run):
-    start = now().replace(hour=5, minute=0, second=0, microsecond=0)
-    end = start + timedelta(minutes=30)
-    if not simulate and not start <= now() < end:
-        print("DIFERIDO: fuera de la ventana diaria")
-        return
     unique = {h["host"] for h in hosts}
     if len(unique) != len(hosts):
         raise ValueError("Destino duplicado")
+    moment = now()
+    windows = {}
+    for h in hosts:
+        zone = h.get("zone", "America/Argentina/Buenos_Aires")
+        hour = h.get("hour", 5)
+        if zone not in {"America/Argentina/Buenos_Aires", "Europe/Madrid"} or type(hour) is not int or not 0 <= hour <= 23:
+            raise ValueError("Ventana de mantenimiento inválida")
+        start = moment.astimezone(ZoneInfo(zone)).replace(hour=hour, minute=0, second=0, microsecond=0)
+        if simulate or start <= moment < start + timedelta(minutes=30):
+            windows[h["host"]] = start
+    hosts = [h for h in hosts if h["host"] in windows]
+    if not hosts:
+        print("Fuera de las ventanas configuradas")
+        return
+    start = windows[hosts[0]["host"]]
+    end = start + timedelta(minutes=30)
     today = start.date().isoformat()
     queue = sorted(hosts, key=lambda h: (h.get("priority_date") != today, h["host"]))
     incomplete = []
@@ -48,7 +61,9 @@ def execute(hosts, simulate, now=lambda: datetime.now(ARGENTINA), sleep=time.sle
                 continue
             args = [sys.executable, str(Path(__file__).with_name("run.py")), "fleet-vps-reboot" if host.get("vps") is True else "fleet-reboot",
                     name, str(host["port"]), host["key"], host["collection"], "no" if real else "yes"]
-            result = run(args, capture_output=True, text=True)
+            window = windows[name]
+            env = dict(os.environ, CPANEL_ROUND_START=str(int(window.timestamp())))
+            result = run(args, capture_output=True, text=True, env=env)
             print(name, result.stdout, result.stderr, flush=True)
             if result.returncode == 75:
                 expected_defer = (

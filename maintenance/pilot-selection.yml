@@ -11,10 +11,11 @@
         that:
           - aliases | length > 0
           - aliases | unique | length == aliases | length
-          - aliases | difference(['benita', 'campo', 'ciudad_muebles', 'bumu', 'gracia', 'luna']) | length == 0
+          - aliases | difference(['benita', 'campo', 'ciudad_muebles', 'bumu', 'gracia', 'luna', 'fresh']) | length == 0
           - plan.split(':') | length == 2
-          - plan.split(':')[0] in ['update','jetbackup']
-          - aliases | difference(groups['all'] + ['ciudad_muebles']) | length == 0
+          - plan.split(':')[0] in ['update','jetbackup','auto-update']
+          - (plan == 'auto-update:fresh') if ('fresh' in aliases or plan.split(':')[0] == 'auto-update') else true
+          - aliases | difference(groups['all'] + ['ciudad_muebles','fresh']) | length == 0
     - name: Incorporar el VPS con los datos verificados de Semaphore
       when: "'ciudad_muebles' in aliases"
       vars:
@@ -29,6 +30,24 @@
             ansible_port: "{{ matches[0].port }}"
             audit_host_key: "{{ matches[0].key }}"
             audit_log_collection: "{{ matches[0].collection }}"
+            ansible_user: semaphore_audit
+            ansible_host_key_checking: true
+            ansible_ssh_use_tty: false
+          changed_when: false
+    - name: Incorporar el VPS con mantenimiento automático autorizado
+      when: plan == 'auto-update:fresh'
+      vars:
+        fresh_hosts: "{{ reboot_verified_vps | default([]) | selectattr('maintenance_alias','defined') | selectattr('maintenance_alias','equalto','fresh') | selectattr('enrolled','equalto',true) | list }}"
+      block:
+        - ansible.builtin.assert:
+            that: fresh_hosts | length == 1
+        - ansible.builtin.add_host:
+            name: fresh
+            groups: vps_cpanel_verificados
+            ansible_host: "{{ fresh_hosts[0].host }}"
+            ansible_port: "{{ fresh_hosts[0].port }}"
+            audit_host_key: "{{ fresh_hosts[0].key }}"
+            audit_log_collection: "{{ fresh_hosts[0].collection }}"
             ansible_user: semaphore_audit
             ansible_host_key_checking: true
             ansible_ssh_use_tty: false

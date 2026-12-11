@@ -11,6 +11,8 @@
           {%- set h = hostvars[name] -%}
           {%- set _ = targets.append(dict(host=h.ansible_host, port=h.ansible_port,
               key=h.audit_host_key, collection=h.audit_log_collection,
+              zone=(reboot_host_windows | default({})).get(name, {}).get('zone', 'America/Argentina/Buenos_Aires'),
+              hour=(reboot_host_windows | default({})).get(name, {}).get('hour', 5),
               enrolled=name in (reboot_verified_shared | default(['benita', 'campo'])),
               real=name in (reboot_active_shared | default([])))) -%}
           {%- endfor -%}

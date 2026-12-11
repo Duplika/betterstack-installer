@@ -9,34 +9,59 @@ health() {
   if [[ $(hostname -f) != *.duplika.com ]]; then
     local collector=duplika-betterstack-cloudlinux
     if ! systemctl is-active --quiet "$collector"; then collector=vector; fi
+    if ! systemctl is-active --quiet "$collector"; then collector=duplika-betterstack; fi
     services=(exim dovecot cpanel "$collector" imunify360)
   fi
   for service in "${services[@]}"; do systemctl is-active --quiet "$service"; done
+  if without_managed_backup; then echo "MANTENIMIENTO_SIN_RESPALDO $(hostname -f)"; fi
   echo ACTUALIZACION_CON_RESPALDO_V1
   echo POLITICA_RESPALDO_V2
   echo "SALUD_OK $(cat /proc/sys/kernel/random/boot_id) $(awk '$1=="btime"{print $2}' /proc/stat)"
 }
+without_managed_backup() {
+  local file=/etc/duplika-semaphore-no-managed-backup
+  [[ -f $file && ! -L $file && $(stat -c '%u:%a' "$file") == 0:600 &&
+     $(cat "$file") == "$(hostname -f)" && ! -e /etc/duplika-semaphore-backup-job ]]
+}
 check_daily_backup() {
-  local config=/etc/duplika-semaphore-backup-job job ended epoch now midnight
+  local config=/etc/duplika-semaphore-backup-job job ended epoch now midnight started report
   [[ -f $config && ! -L $config && $(stat -c '%u:%a' "$config") == 0:600 ]] || defer "falta configurar el respaldo diario"
   read -r job < "$config" && [[ $job =~ ^[[:xdigit:]]{24}$ ]] || defer "identificador de respaldo inválido"
-  ended=$(timeout -k 5 45 jetbackup5api -F listLogs -D "find[type]=1&find[info.ID]=$job&sort[start_time]=-1&limit=1" -O json |
+  report=$(timeout -k 5 45 jetbackup5api -F listLogs -D "find[type]=1&find[info.ID]=$job&sort[start_time]=-1&limit=1" -O json |
     jq -er --arg id "$job" 'select(.success == 1) | .data.logs | select(length == 1) | .[0] |
       select(.type == 1 and .info.ID == $id and .status == 1 and (.info["Total Accounts"] | tonumber) > 0) |
-      .end_time | strings | select(length > 0)') || defer "el último respaldo diario no terminó correctamente"
+      [.start_time,.end_time] | select(all(.[]; type=="string" and length>0)) | @tsv') || defer "el último respaldo diario no terminó correctamente"
+  IFS=$'\t' read -r started ended <<< "$report"
   epoch=$(date -d "$ended" +%s) || defer "fecha de respaldo inválida"
   now=$(date +%s)
   midnight=$(TZ=America/Argentina/Buenos_Aires date -d 'today 00:00' +%s)
+  if [[ $(hostname -f) == zeus.duplika.com ]]; then
+    local slot actual
+    slot=$(TZ=America/Argentina/Buenos_Aires date -d 'today 22:00' +%s)
+    if (( slot > now )); then slot=$((slot - 86400)); fi
+    actual=$(date -d "$started" +%s) || defer "fecha de inicio de respaldo inválida"
+    (( actual >= slot && actual < slot + 3600 && epoch >= actual && epoch <= now )) ||
+      defer "el respaldo diario aún no terminó hoy: ciclo de las 22:00 Argentina"
+    return
+  fi
   (( epoch >= midnight && epoch <= now )) || defer "el respaldo diario aún no terminó hoy"
 }
 guard() {
   for name in dnf yum rpm upcp; do pgrep -x "$name" >/dev/null && defer "$name en ejecución"; done
   pgrep -f '^(/[^ ]*/perl[^ ]* )?(/usr/local/cpanel/scripts|/scripts)/upcp([[:space:]]|$)|^cPanel Update' >/dev/null && defer "actualización de cPanel"
+  if without_managed_backup; then
+    pgrep -f '^(/[^ ]*/perl[^ ]* )?(/usr/local/cpanel/bin/backup|/usr/local/cpanel/scripts/cpbackup|/scripts/cpbackup)([[:space:]]|$)' >/dev/null && defer "respaldo de cPanel en ejecución"
+    if ! command -v jetbackup5api >/dev/null; then
+      if rpm -q jetbackup5-cpanel >/dev/null 2>&1; then defer "estado de JetBackup desconocido"; fi
+      return 0
+    fi
+  fi
   local state
   state=$(timeout 45 jetbackup5api -F getDashboardDetails -O json | jq -er '
     select(.success == 1) | [.data.statistics.total_backup_jobs_running,.data.queue_summary.processing,.data.queue_summary.pending] |
     if all(.[];type=="number" and . >= 0) then add else error("estado incompleto") end') || defer "estado de JetBackup desconocido"
   [[ $state == 0 ]] || defer "JetBackup tiene trabajo activo o pendiente ($state)"
+  if without_managed_backup; then return 0; fi
   if [[ $1 == update || ( $1 == reboot && ( -f /etc/duplika-semaphore-reboot.daily || -f /etc/duplika-semaphore-backup-job ) ) ]]; then
     check_daily_backup
   elif [[ $1 == reboot || $(hostname -f) == cloud.ciudad-muebles.com.ar ]]; then
@@ -128,10 +153,13 @@ else
   if [[ -f $daily ]]; then
     # Opt-in belongs to this machine. A copied file cannot authorize a different host.
     [[ ! -L $daily && $(stat -c '%u:%a' "$daily") == 0:600 ]] || defer "política diaria inválida"
-    read -r target start stop extra < "$daily" || defer "política diaria incompleta"
+    read -r target start stop zone extra < "$daily" || defer "política diaria incompleta"
     [[ $target == "$(hostname -f)" && -z $extra ]] || defer "destino de política incorrecto"
     [[ $start =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ && $stop =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || defer "horario inválido"
-    export TZ=America/Argentina/Buenos_Aires
+    case "${zone:-America/Argentina/Buenos_Aires}" in
+      America/Argentina/Buenos_Aires|Europe/Madrid) export TZ=${zone:-America/Argentina/Buenos_Aires};;
+      *) defer "zona horaria no autorizada";;
+    esac
     today=$(date +%F)
     begin=$(date -d "$today $start" +%s)
     end=$(date -d "$today $stop" +%s)
