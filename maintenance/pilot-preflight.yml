@@ -1,0 +1,25 @@
+---
+- import_playbook: pilot-selection.yml
+- import_playbook: audit.yml
+  vars:
+    audit_scope: seleccion_piloto
+- name: Comprobar el lote antes de solicitar aprobación
+  hosts: localhost
+  gather_facts: false
+  vars:
+    operation: "{{ hostvars[groups.seleccion_piloto[0]].pilot_operation }}"
+    reports: "{{ groups.seleccion_piloto | map('extract', hostvars, 'fleet_result') | list }}"
+  tasks:
+    - name: Exigir una revisión concluyente de cada destino
+      ansible.builtin.assert:
+        that:
+          - item.error == ''
+          - (item.paquetes in ['Al día', 'Pendientes']) if operation == 'update' else (item.jetbackup_actualizacion.startswith('Al día ') or item.jetbackup_actualizacion.startswith('Disponible '))
+      loop: "{{ reports }}"
+      loop_control:
+        label: "{{ item.servidor }}"
+    - name: Confirmar que hay actualizaciones aplicables al lote
+      ansible.builtin.assert:
+        that:
+          - (reports | selectattr('paquetes','equalto','Pendientes') | list | length > 0) if operation == 'update' else (reports | selectattr('jetbackup_actualizacion','match','^Disponible ') | list | length > 0)
+        fail_msg: El lote está al día. No se requiere aprobación.
