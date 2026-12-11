@@ -51,6 +51,40 @@ guard() {
     [[ $recent == 1 ]] || defer "sin trabajo de respaldo con cuentas completado en las últimas 18 horas"
   fi
 }
+jetapps_state() {
+  local info
+  info=$(timeout 45 /usr/bin/jetapps --info jetbackup5-cpanel) || return 1
+  awk '
+    /^Package: / {package=$2; np++}
+    /^Current Tier: / {tier=$3; nt++}
+    /^Installed Version: / {installed=$3; sub(/-.*/, "", installed); ni++}
+    /^Available Tiers: / {for(i=3;i<=NF;i++) offers[++count]=$i}
+    END {
+      if (np!=1 || nt!=1 || ni!=1 || package!="jetbackup5-cpanel" || tier!~/^(release|stable)$/) exit 1
+      for(i=1;i<=count;i++) if(offers[i] ~ ("^"tier"[-=]")) {
+        available=substr(offers[i],length(tier)+2); matches++
+      }
+      version="^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$"
+      if(matches!=1 || installed!~version || available!~version) exit 1
+      print tier, installed, available
+    }' <<< "$info"
+}
+update_jetbackup() {
+  local before tier installed offered after newtier newinstalled newoffered
+  before=$(jetapps_state) || defer "versión o canal de JetApps sin verificar"
+  read -r tier installed offered <<< "$before"
+  if [[ $installed == "$offered" ]]; then echo AL_DIA; return; fi
+  [[ $(printf '%s\n' "$installed" "$offered" | sort -V | head -1) == "$installed" ]] || defer "la versión instalada supera la ofrecida"
+  guard update
+  health
+  /usr/bin/jetapps -u jetbackup5-cpanel "$tier"
+  after=$(jetapps_state) || { echo "No se pudo verificar JetApps después de instalar" >&2; return 1; }
+  read -r newtier newinstalled newoffered <<< "$after"
+  [[ $newtier == "$tier" && $newinstalled == "$offered" ]] || { echo "JetApps no confirmó la versión prevista" >&2; return 1; }
+  timeout 45 jetbackup5api -F getDashboardDetails -O json | jq -e '.success == 1' >/dev/null
+  health
+  echo ACTUALIZADO
+}
 need_reboot() {
   local rc=0 out
   out=$(needs-restarting -r 2>&1) || rc=$?
@@ -60,12 +94,15 @@ need_reboot() {
 }
 case "${1-}" in
   health) health; exit;;
-  update|reboot|check-reboot) ;;
+  update|jetbackup|reboot|check-reboot) ;;
   *) exit 64;;
 esac
 exec 9>/run/duplika-semaphore-maintenance.lock
 flock -n 9 || defer "otra tarea de mantenimiento"
-if [[ $1 == update ]]; then
+if [[ $1 == jetbackup ]]; then
+  update_jetbackup
+  if need_reboot; then echo REINICIO_PENDIENTE; fi
+elif [[ $1 == update ]]; then
   guard update
   health
   rc=0

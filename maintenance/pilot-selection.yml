@@ -1,0 +1,42 @@
+---
+- name: Validar la selección del piloto antes de contactar servidores
+  hosts: localhost
+  gather_facts: false
+  vars:
+    plan: "{{ maintenance_plan | default(review_target | default('')) }}"
+    aliases: "{{ plan.split(':')[-1].split(',') | map('trim') | list }}"
+  tasks:
+    - name: Validar todos los destinos y la operación antes de procesar el primero
+      ansible.builtin.assert:
+        that:
+          - aliases | length > 0
+          - aliases | unique | length == aliases | length
+          - aliases | difference(['benita', 'campo', 'ciudad_muebles']) | length == 0
+          - plan.split(':') | length == 2
+          - plan.split(':')[0] in ['update','jetbackup']
+          - aliases | difference(groups['all'] + ['ciudad_muebles']) | length == 0
+    - name: Incorporar el VPS con los datos verificados de Semaphore
+      when: "'ciudad_muebles' in aliases"
+      vars:
+        matches: "{{ reboot_verified_vps | default([]) | selectattr('host','equalto','cloud.ciudad-muebles.com.ar') | selectattr('enrolled','equalto',true) | list }}"
+      block:
+        - ansible.builtin.assert:
+            that: matches | length == 1
+        - ansible.builtin.add_host:
+            name: ciudad_muebles
+            groups: vps_cpanel_verificados
+            ansible_host: "{{ matches[0].host }}"
+            ansible_port: "{{ matches[0].port }}"
+            audit_host_key: "{{ matches[0].key }}"
+            audit_log_collection: "{{ matches[0].collection }}"
+            ansible_user: semaphore_audit
+            ansible_host_key_checking: true
+            ansible_ssh_use_tty: false
+          changed_when: false
+    - name: Exponer el mismo grupo ordenado a la revisión y a la instalación
+      ansible.builtin.add_host:
+        name: "{{ item }}"
+        groups: seleccion_piloto
+        pilot_operation: "{{ plan.split(':')[0] }}"
+      loop: "{{ aliases }}"
+      changed_when: false
