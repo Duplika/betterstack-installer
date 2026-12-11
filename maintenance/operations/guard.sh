@@ -7,7 +7,9 @@ health() {
   mysqladmin --connect-timeout=5 ping --silent
   local services=(exim dovecot cpanel duplika-betterstack-cloudlinux)
   if [[ $(hostname -f) != *.duplika.com ]]; then
-    services=(exim dovecot cpanel vector imunify360)
+    local collector=duplika-betterstack-cloudlinux
+    if ! systemctl is-active --quiet "$collector"; then collector=vector; fi
+    services=(exim dovecot cpanel "$collector" imunify360)
   fi
   for service in "${services[@]}"; do systemctl is-active --quiet "$service"; done
   echo POLITICA_RESPALDO_V2

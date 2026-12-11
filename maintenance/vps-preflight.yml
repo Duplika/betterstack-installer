@@ -7,13 +7,14 @@
       ansible.builtin.assert:
         that:
           - review_target is defined
-          - review_target in groups.get('vps_cpanel_verificados', [])
+          - groups.get('vps_cpanel_verificados', []) | length > 0
+          - review_target == 'todos_verificados' or review_target in groups.get('vps_cpanel_verificados', [])
           - review_target not in groups.get('vps_cpanel_pendientes', [])
         fail_msg: Seleccioná un único VPS del grupo verificado.
 
 - import_playbook: audit.yml
   vars:
-    audit_scope: "{{ review_target }}"
+    audit_scope: "{{ 'vps_cpanel_verificados' if review_target == 'todos_verificados' else review_target }}"
 
 - name: Informar cobertura de los VPS que aún no tienen acceso de auditoría
   hosts: localhost
