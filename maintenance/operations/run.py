@@ -17,19 +17,22 @@ vps_round = op == "fleet-vps-reboot"
 fleet_round = vps_round or op == "fleet-reboot"
 if fleet_round:
     op = "reboot"
+automatic = op == "auto-update"
+if automatic:
+    op = "update"
 install = op in ("update", "jetbackup")
 if install:
-    if host not in {"benita.duplika.com", "campo.duplika.com", "cloud.ciudad-muebles.com.ar",
+    if not automatic and host not in {"benita.duplika.com", "campo.duplika.com", "cloud.ciudad-muebles.com.ar",
                     "bumu.duplika.com", "gracia.duplika.com", "luna.duplika.com"}:
         sys.exit("Destino de actualización no habilitado")
-    if preview != "yes" and os.environ.get("SEMAPHORE_WORKFLOW_ID") != "1":
+    if not automatic and preview != "yes" and os.environ.get("SEMAPHORE_WORKFLOW_ID") != "1":
         sys.exit("La actualización requiere el workflow aprobado del piloto")
-    if preview != "yes" and not re.fullmatch(r"[1-9][0-9]*", os.environ.get("SEMAPHORE_WORKFLOW_RUN_ID", "")):
+    if not automatic and preview != "yes" and not re.fullmatch(r"[1-9][0-9]*", os.environ.get("SEMAPHORE_WORKFLOW_RUN_ID", "")):
         sys.exit("Falta el identificador de ejecución del workflow")
 if preview not in ("yes", "no"):
     sys.exit("Modo de ejecución inválido")
 city_reboot = op == "reboot" and host == "cloud.ciudad-muebles.com.ar"
-if vps_round and not re.fullmatch(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", host):
+if (automatic or vps_round) and not re.fullmatch(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", host):
     sys.exit("Dominio de VPS inválido")
 if not (install or city_reboot or vps_round) and (op not in ("update", "reboot") or not re.fullmatch(r"[a-z0-9-]+\.duplika\.com", host)):
     sys.exit("Destino u operación inválidos")
@@ -43,8 +46,8 @@ def https():
 
 def last_event():
     auth = os.environ["BETTERSTACK_SQL_USER"] + ":" + os.environ["BETTERSTACK_SQL_PASSWORD"]
-    table = collection[:-5] + "_metrics" if host == "cloud.ciudad-muebles.com.ar" or vps_round else collection
-    metric_filter = " AND name = 'uptime'" if host == "cloud.ciudad-muebles.com.ar" or vps_round else ""
+    table = collection[:-5] + "_metrics" if host == "cloud.ciudad-muebles.com.ar" or vps_round or automatic else collection
+    metric_filter = " AND name = 'uptime'" if host == "cloud.ciudad-muebles.com.ar" or vps_round or automatic else ""
     query = ("SELECT toUnixTimestamp(max(dt)) FROM remote(" + table + ") "
              "WHERE dt BETWEEN now() - INTERVAL 30 MINUTE AND now()" + metric_filter + " FORMAT TabSeparated")
     req = urllib.request.Request("https://us-west-2a-connect.betterstackdata.com/", query.encode(),
@@ -96,6 +99,11 @@ with tempfile.TemporaryDirectory() as tmp:
     argentina = timezone(timedelta(hours=-3))
     started = datetime.now(argentina)
     opening = started.replace(hour=5, minute=0, second=0, microsecond=0)
+    if fleet_round and action == "reboot":
+        stamp = os.environ.get("CPANEL_ROUND_START", "")
+        if not re.fullmatch(r"[0-9]{10}", stamp):
+            sys.exit("Falta la ventana calculada por la ronda")
+        opening = datetime.fromtimestamp(int(stamp), argentina)
     closing = opening + timedelta(minutes=30)
     retry_backup = (not fleet_round and (city_reboot or host == "benita.duplika.com") and action == "reboot"
                     and opening <= started < closing)
@@ -105,6 +113,8 @@ with tempfile.TemporaryDirectory() as tmp:
             sys.exit("DIFERIDO: terminó la ventana de reinicio")
         health_status = inspect(remote("health"))
         old_boot, _ = boot_info(health_status)
+        if automatic and f"MANTENIMIENTO_SIN_RESPALDO {host}" not in health_status.splitlines():
+            sys.exit("Falta la autorización local de mantenimiento sin respaldo")
         if install and "ACTUALIZACION_CON_RESPALDO_V1" not in health_status.splitlines():
             sys.exit("El control local de actualización requiere verificar el respaldo diario")
         if fleet_round and "POLITICA_RESPALDO_V2" not in health_status.splitlines():
