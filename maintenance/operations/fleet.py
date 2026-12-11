@@ -22,6 +22,7 @@ def execute(hosts, simulate, now=lambda: datetime.now(ARGENTINA), sleep=time.sle
         raise ValueError("Destino duplicado")
     today = start.date().isoformat()
     queue = sorted(hosts, key=lambda h: (h.get("priority_date") != today, h["host"]))
+    incomplete = []
     retry = []
     for slot in SLOTS:
         if slot:
@@ -50,6 +51,17 @@ def execute(hosts, simulate, now=lambda: datetime.now(ARGENTINA), sleep=time.sle
             result = run(args, capture_output=True, text=True)
             print(name, result.stdout, result.stderr, flush=True)
             if result.returncode == 75:
+                expected_defer = (
+                    "DIFERIDO: JetBackup tiene trabajo activo o pendiente",
+                    "DIFERIDO: el respaldo diario aún no terminó hoy",
+                    "DIFERIDO: otra tarea de mantenimiento",
+                    "DIFERIDO: actualización de cPanel",
+                    "DIFERIDO: yum en ejecución", "DIFERIDO: dnf en ejecución",
+                    "DIFERIDO: rpm en ejecución", "DIFERIDO: upcp en ejecución",
+                )
+                if simulate and not any(reason in result.stdout for reason in expected_defer):
+                    incomplete.append(name)
+                    print(name, "SIN VERIFICAR", flush=True)
                 if real and any(reason in result.stdout for reason in (
                     "DIFERIDO: JetBackup tiene trabajo activo o pendiente",
                     "DIFERIDO: el respaldo diario aún no terminó hoy",
@@ -58,9 +70,12 @@ def execute(hosts, simulate, now=lambda: datetime.now(ARGENTINA), sleep=time.sle
                 continue
             if result.returncode:
                 if simulate:
+                    incomplete.append(name)
                     print(name, "SIN VERIFICAR", flush=True)
                     continue
                 raise RuntimeError("Ronda detenida. Revisar " + name)
+    if incomplete:
+        raise RuntimeError("Simulación incompleta: " + ", ".join(incomplete))
     for host in retry:
         print(host["host"], "DIFERIDO hasta la siguiente ventana")
 
