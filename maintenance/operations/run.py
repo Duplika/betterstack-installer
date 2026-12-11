@@ -105,10 +105,10 @@ with tempfile.TemporaryDirectory() as tmp:
             sys.exit("DIFERIDO: terminó la ventana de reinicio")
         health_status = inspect(remote("health"))
         old_boot, _ = boot_info(health_status)
+        if op == "update" and "ACTUALIZACION_CON_RESPALDO_V1" not in health_status.splitlines():
+            sys.exit("El control local de actualización requiere verificar el respaldo diario")
         if fleet_round and "POLITICA_RESPALDO_V2" not in health_status.splitlines():
-            if preview == "no":
-                sys.exit("Control local de respaldo pendiente")
-            print("SIMULACION PARCIAL: control local de respaldo pendiente", flush=True)
+            sys.exit("Control local de respaldo pendiente")
         https()
         if last_event() < time.time() - 1200:
             sys.exit("Telemetría previa fuera del umbral de 20 minutos")
