@@ -121,6 +121,19 @@
       ansible.builtin.set_fact:
         fleet_result: "{{ inventory_hostname | fleet_row(audit | default({}), fleet_telemetry | default(''), fleet_error | default('')) }}"
 
+    - name: Simular la actualización de JetBackup con el resultado de la auditoría
+      vars:
+        oferta: "{{ fleet_result.jetbackup_actualizacion }}"
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }} | Simulación de jetbackup5-cpanel |
+          {{ fleet_result.jetbackup }} |
+          {% if fleet_result.error or oferta.startswith('Sin verificar') %}Revisión incompleta. No se propone instalación.
+          {% elif oferta.startswith('Disponible ') %}Se propondría instalar {{ oferta[11:] }} con aprobación y previa comprobación de la cola de backups.
+          {% elif oferta.startswith('Al día ') %}{{ oferta }}. Ninguna instalación necesaria.
+          {% else %}Estado desconocido. No se propone instalación.{% endif %}
+      when: ansible_play_hosts_all | length == 1
+
     - name: Publicar resultados estructurados
       run_once: true
       ansible.builtin.set_stats:
