@@ -1,0 +1,24 @@
+---
+- name: Verificar colectores mediante Better Stack en modo lectura
+  hosts: localhost
+  gather_facts: false
+  connection: local
+  tasks:
+    - name: Consultar inventario y medir el volumen por fuente
+      ansible.builtin.command:
+        argv:
+          - python3
+          - "{{ playbook_dir }}/operations/collectors.py"
+        stdin: "{{ collector_sources | to_json }}"
+      register: result
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      no_log: true
+    - name: Mostrar resumen sin datos de cuentas
+      ansible.builtin.debug:
+        var: result.stdout_lines
+    - name: Comprobar cobertura y estado
+      ansible.builtin.assert:
+        that: result.rc == 0
+        fail_msg: "Revisar cobertura e integridad. Sin cambios en los servidores."
