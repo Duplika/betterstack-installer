@@ -92,6 +92,33 @@ def fleet_row(host, audit, telemetry, error, backup_contract="", minimum=None):
                 telemetria=telemetry or "Sin verificar", error=error or "")
 
 
+def audit_plan(rows):
+    """Prepare suggestions only. Never pass proposals to an installation task."""
+    plan = {k: [] for k in ("packages", "jetbackup", "reboot", "review", "staged", "automatic")}
+    for r in rows:
+        host = r["servidor"]
+        if r["reinicio"].strip() == "requerido":
+            plan["reboot"].append(host)
+        if (r["error"] or r["paquetes"] not in ("Al día", "Pendientes")
+                or r["cpanel_estado"] == "Sin verificar"
+                or r["reinicio"].strip() not in ("requerido", "no indicado")
+                or r["vector"] == "Sin verificar" or r["telemetria"] == "Sin verificar"
+                or "Sin verificar" in r["jetbackup"]
+                or r["jetbackup_actualizacion"].startswith("Sin verificar")):
+            plan["review"].append(host)
+            continue
+        pkg = r["paquetes"] == "Pendientes"
+        jet = r["jetbackup_actualizacion"].startswith("Disponible ")
+        if r["mode"] == "approved":
+            if pkg:
+                plan["packages"].append(host)
+            if jet:
+                plan["jetbackup"].append(host)
+        elif pkg or jet:
+            plan["automatic" if r["mode"] == "automatic" and not jet else "staged"].append(host)
+    return plan
+
+
 class FilterModule:
     def filters(self):
-        return {"fleet_row": fleet_row}
+        return {"fleet_row": fleet_row, "audit_plan": audit_plan}

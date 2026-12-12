@@ -18,8 +18,9 @@
 - name: Informar si corresponde solicitar una actualización
   hosts: "{{ review_target | default('benita') }}"
   gather_facts: false
+  vars_files: [access-modes.yml]
   vars:
-    habilitado: "{{ inventory_hostname == 'benita' }}"
+    habilitado: "{{ expected_modes.get(ansible_host, 'staged') == 'approved' }}"
     estado: "{{ 'Pendiente de habilitación' if not habilitado else ('Al día' if fleet_result.paquetes == 'Al día' else 'Disponible para aprobación') }}"
   tasks:
     - name: Confirmar que la revisión fue concluyente
@@ -32,7 +33,7 @@
         data:
           estado_actualizacion: "{{ estado }}"
           paquetes: "{{ fleet_result.paquetes }}"
-          siguiente_paso: "{{ 'Ejecutar el workflow de aprobación de Benita' if estado == 'Disponible para aprobación' else 'Fin de la revisión' }}"
+          siguiente_paso: "{{ 'Ejecutar el workflow de lote aprobado para este servidor' if estado == 'Disponible para aprobación' else 'Fin de la revisión' }}"
     - name: Mostrar decisión
       ansible.builtin.debug:
         msg: "{{ inventory_hostname }} | Paquetes: {{ fleet_result.paquetes }} | Actualización: {{ estado }}"
