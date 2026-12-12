@@ -1,5 +1,6 @@
 """Execute one restricted cPanel maintenance operation from the Semaphore runner."""
 import base64
+import hashlib
 import fcntl
 import json
 from datetime import datetime, timedelta, timezone
@@ -22,11 +23,12 @@ if automatic:
     op = "update"
 install = op in ("update", "jetbackup")
 if install:
-    if not automatic and host not in {"benita.duplika.com", "campo.duplika.com", "cloud.ciudad-muebles.com.ar",
-                    "bumu.duplika.com", "gracia.duplika.com", "luna.duplika.com"}:
-        sys.exit("Destino de actualización no habilitado")
+    pins = json.loads(pathlib.Path(__file__).with_name("approved-targets.json").read_text())
+    identity = hashlib.sha256(host.encode()).hexdigest()
+    if identity not in pins.values() or automatic != (identity == pins["fresh"]):
+        sys.exit("Destino o modalidad de actualización no habilitados")
     if not automatic and preview != "yes" and os.environ.get("SEMAPHORE_WORKFLOW_ID") != "1":
-        sys.exit("La actualización requiere el workflow aprobado del piloto")
+        sys.exit("La actualización requiere el workflow aprobado de cPanel")
     if not automatic and preview != "yes" and not re.fullmatch(r"[1-9][0-9]*", os.environ.get("SEMAPHORE_WORKFLOW_RUN_ID", "")):
         sys.exit("Falta el identificador de ejecución del workflow")
 if preview not in ("yes", "no"):
@@ -46,10 +48,20 @@ def https():
 
 def last_event():
     auth = os.environ["BETTERSTACK_SQL_USER"] + ":" + os.environ["BETTERSTACK_SQL_PASSWORD"]
-    table = collection[:-5] + "_metrics" if host == "cloud.ciudad-muebles.com.ar" or vps_round or automatic else collection
-    metric_filter = " AND name = 'uptime'" if host == "cloud.ciudad-muebles.com.ar" or vps_round or automatic else ""
-    query = ("SELECT toUnixTimestamp(max(dt)) FROM remote(" + table + ") "
-             "WHERE dt BETWEEN now() - INTERVAL 30 MINUTE AND now()" + metric_filter + " FORMAT TabSeparated")
+    if op == "reboot" or automatic:
+        table = collection[:-5] + "_metrics" if host == "cloud.ciudad-muebles.com.ar" or vps_round or automatic else collection
+        metric_filter = " AND name = 'uptime'" if host == "cloud.ciudad-muebles.com.ar" or vps_round or automatic else ""
+        query = ("SELECT toUnixTimestamp(max(dt)) FROM remote(" + table + ") "
+                 "WHERE dt BETWEEN now() - INTERVAL 30 MINUTE AND now()" + metric_filter + " FORMAT TabSeparated")
+    else:
+        table = collection[:-5] + "_metrics"
+        signals = ["uptime"]
+        if host not in {"cloud.ciudad-muebles.com.ar", "cloud.distribuidorafresh.com.ar"}:
+            signals.append("duplika_collector_heartbeat")
+        timestamps = ", ".join("toUnixTimestamp(maxIf(dt, name = '" + n + "'))" for n in signals)
+        query = ("SELECT least(" + timestamps + ", toUnixTimestamp(now())) FROM remote(" + table + ") "
+                 "WHERE dt BETWEEN now() - INTERVAL 30 MINUTE AND now() AND metrics_count > 0 "
+                 "AND name IN ('uptime','duplika_collector_heartbeat') FORMAT TabSeparated")
     req = urllib.request.Request("https://us-west-2a-connect.betterstackdata.com/", query.encode(),
         headers={"Authorization": "Basic " + base64.b64encode(auth.encode()).decode(), "Content-Type": "text/plain"})
     with urllib.request.urlopen(req, timeout=20) as response:
@@ -135,7 +147,10 @@ with tempfile.TemporaryDirectory() as tmp:
                 json.dump({"host": host, "boot": old_boot}, marker)
                 marker.flush()
                 os.fsync(marker.fileno())
-        result = remote(action)
+        command = action
+        if install and not automatic and "SOLO_LOTE_APROBADO_V1" in health_status.splitlines():
+            command = "approved-1:" + os.environ["SEMAPHORE_WORKFLOW_RUN_ID"] + ":" + action
+        result = remote(command)
         if action == "reboot":
             deferred = result.returncode == 75 and any(line.startswith("DIFERIDO: ") for line in result.stdout.splitlines())
             if deferred or (result.returncode == 0 and "SIN_REINICIO" in result.stdout.splitlines()):
