@@ -1,0 +1,10 @@
+---
+# Read-only expectations only. These values cannot grant update privileges.
+expected_modes:
+  benita.duplika.com: approved
+  bumu.duplika.com: approved
+  campo.duplika.com: approved
+  gracia.duplika.com: approved
+  luna.duplika.com: approved
+  cloud.ciudad-muebles.com.ar: approved
+  cloud.distribuidorafresh.com.ar: automatic
