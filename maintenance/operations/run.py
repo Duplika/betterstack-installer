@@ -13,6 +13,8 @@ import tempfile
 import time
 import urllib.request
 
+from mail_window import WAIT, received
+
 op, host, port, host_key, collection, preview = sys.argv[1:]
 vps_round = op == "fleet-vps-reboot"
 fleet_round = vps_round or op == "fleet-reboot"
@@ -46,8 +48,14 @@ def https():
         if not 200 <= response.status < 400:
             raise RuntimeError("HTTPS no disponible")
 
-def last_event():
+def fetch(query):
     auth = os.environ["BETTERSTACK_SQL_USER"] + ":" + os.environ["BETTERSTACK_SQL_PASSWORD"]
+    req = urllib.request.Request("https://us-west-2a-connect.betterstackdata.com/", query.encode(),
+        headers={"Authorization": "Basic " + base64.b64encode(auth.encode()).decode(), "Content-Type": "text/plain"})
+    with urllib.request.urlopen(req, timeout=20) as response:
+        return response.read(64)
+
+def last_event():
     if op == "reboot" or automatic:
         table = collection[:-5] + "_metrics" if host == "cloud.ciudad-muebles.com.ar" or vps_round or automatic else collection
         metric_filter = " AND name = 'uptime'" if host == "cloud.ciudad-muebles.com.ar" or vps_round or automatic else ""
@@ -62,10 +70,7 @@ def last_event():
         query = ("SELECT least(" + timestamps + ", toUnixTimestamp(now())) FROM remote(" + table + ") "
                  "WHERE dt BETWEEN now() - INTERVAL 30 MINUTE AND now() AND metrics_count > 0 "
                  "AND name IN ('uptime','duplika_collector_heartbeat') FORMAT TabSeparated")
-    req = urllib.request.Request("https://us-west-2a-connect.betterstackdata.com/", query.encode(),
-        headers={"Authorization": "Basic " + base64.b64encode(auth.encode()).decode(), "Content-Type": "text/plain"})
-    with urllib.request.urlopen(req, timeout=20) as response:
-        return int(response.read(64).strip())
+    return int(fetch(query).strip())
 
 # All real reboots on the shared runner use the same persistent volume.
 if op == "reboot" and preview == "no":
@@ -134,6 +139,20 @@ with tempfile.TemporaryDirectory() as tmp:
         https()
         if last_event() < time.time() - 1200:
             sys.exit("Telemetría previa fuera del umbral de 20 minutos")
+        if action == "reboot" and not (vps_round or city_reboot):
+            # Do not create a pending marker or consume the local grant while waiting.
+            if not opening <= datetime.now(argentina) < closing:
+                sys.exit("DIFERIDO: fuera de la ventana de correo")
+            if not received(host, collection, opening, fetch):
+                check = inspect(remote("check-reboot"))
+                states = [s for s in check.splitlines() if s in ("SIN_REINICIO", "APTO_PARA_REINICIO")]
+                if len(states) != 1:
+                    sys.exit("No se pudo confirmar la necesidad de reinicio")
+                if states == ["SIN_REINICIO"]:
+                    print("SIN_REINICIO")
+                    sys.exit(0)
+                print(WAIT, flush=True)
+                sys.exit(75)
         if install and preview == "yes":
             print("ACCESO_VERIFICADO", host, "· salud, HTTPS y telemetría")
             sys.exit(0)
