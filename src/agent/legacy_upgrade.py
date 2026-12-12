@@ -20,13 +20,16 @@ def reviewed_minimal_base(old):
     import legacy_essential
     import base_monitoring
     review = old.get('migration_review') or {}
-    return (old.get('agent_version') == '4.0.0-rc70'
+    return (old.get('agent_version') in ('4.0.0-rc70', '4.0.0-rc74')
             and old.get('monitoring_policy') == base_monitoring.POLICY
             and old.get('base_template_id') == base_monitoring.TEMPLATE
             and review.get('minimal_host') == minimal_host.MARKER
             and review.get('essential_host_sampling') == legacy_essential.MARKER
             and review.get('base_monitoring') == base_monitoring.MARKER
-            and 'filesystem_aliases' in review and 'live_mount_flags' in review)
+            and (('filesystem_aliases' in review and 'live_mount_flags' in review)
+                 or (old.get('pipeline_variant') == 'almalinux-wordpress-minimal-v4'
+                     and 'filesystem_aliases' not in review and 'live_mount_flags' not in review
+                     and review.get('error_aggregation') == error_aggregation.MARKER)))
 
 
 def validate(api, old, target):

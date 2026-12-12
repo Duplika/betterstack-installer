@@ -757,7 +757,7 @@ EVIDENCE_IDENTITY = '3357c91872fd2c8f2b617970c18e5324bf0024fd060c126d496c2af6723
 
 def evidence_profile(meta):
     version = meta.get('agent_version')
-    return (version in ('4.0.0-rc67', '4.0.0-rc73', VERSION)
+    return (version in ('4.0.0-rc67', '4.0.0-rc73', '4.0.0-rc74', VERSION)
             and (version == '4.0.0-rc67' or meta.get('health_profile') == EVIDENCE_PROFILE)
             and meta.get('pipeline_variant') == 'observer-v4'
             and meta.get('monitoring_policy') == 'essential-base-v1'
@@ -802,6 +802,7 @@ def validate_v4_upgrade(target, caps):
     reviewed_versions['4.0.0-rc47'] = 'upgrade_rc47.json'
     reviewed_versions['4.0.0-rc60'] = 'upgrade_rc60.json'
     reviewed_versions['4.0.0-rc61'] = 'upgrade_rc61.json'
+    reviewed_versions['4.0.0-rc74'] = 'upgrade_rc74.json'
     reviewed_versions['4.0.0-rc73'] = 'upgrade_rc73.json'
     reviewed_versions['4.0.0-rc71'] = 'upgrade_rc71.json'
     reviewed_versions['4.0.0-rc70'] = 'upgrade_rc70.json'
@@ -861,7 +862,7 @@ def validate_v4_upgrade(target, caps):
     had_storage = previous in ('4.0.0-rc15', '4.0.0-rc17', '4.0.0-rc18', '4.0.0-rc19', '4.0.0-rc20', '4.0.0-rc21', '4.0.0-rc22', '4.0.0-rc23', '4.0.0-rc24', '4.0.0-rc26', '4.0.0-rc27')
     had_storage = had_storage or previous in ('4.0.0-rc28', '4.0.0-rc29', '4.0.0-rc30', '4.0.0-rc31', '4.0.0-rc32', '4.0.0-rc33', '4.0.0-rc34', '4.0.0-rc36', '4.0.0-rc37', '4.0.0-rc38', '4.0.0-rc39', '4.0.0-rc40', '4.0.0-rc41', '4.0.0-rc42', '4.0.0-rc43')
     had_storage = had_storage or previous in ('4.0.0-rc44', '4.0.0-rc45', '4.0.0-rc46', '4.0.0-rc47', '4.0.0-rc48', '4.0.0-rc49', '4.0.0-rc50', '4.0.0-rc51', '4.0.0-rc52', '4.0.0-rc53', '4.0.0-rc54', '4.0.0-rc55', '4.0.0-rc56', '4.0.0-rc57', '4.0.0-rc58', '4.0.0-rc59', '4.0.0-rc60')
-    had_storage = had_storage or previous in ('4.0.0-rc61', '4.0.0-rc62', '4.0.0-rc63', '4.0.0-rc64', '4.0.0-rc65', '4.0.0-rc66', '4.0.0-rc67', '4.0.0-rc68', '4.0.0-rc69', '4.0.0-rc70', '4.0.0-rc71', '4.0.0-rc73')
+    had_storage = had_storage or previous in ('4.0.0-rc61', '4.0.0-rc62', '4.0.0-rc63', '4.0.0-rc64', '4.0.0-rc65', '4.0.0-rc66', '4.0.0-rc67', '4.0.0-rc68', '4.0.0-rc69', '4.0.0-rc70', '4.0.0-rc71', '4.0.0-rc73', '4.0.0-rc74')
     if had_storage:
         expected += storage_paths()
     if (old.get('pipeline_variant') != 'observer-v4' or old.get('configuration_schema') != SCHEMA
@@ -1114,7 +1115,7 @@ PROC_MEMORY_METRICS = {'memory_total_bytes', 'memory_available_bytes',
 
 def eligible_memory_observer(meta):
     return (meta.get('pipeline_variant') == 'observer-v4'
-            and meta.get('agent_version') in ('4.0.0-rc54', '4.0.0-rc55', '4.0.0-rc56', '4.0.0-rc57', '4.0.0-rc58', '4.0.0-rc59', '4.0.0-rc60', '4.0.0-rc61', '4.0.0-rc62', '4.0.0-rc63', '4.0.0-rc64', '4.0.0-rc65', '4.0.0-rc66', '4.0.0-rc67', '4.0.0-rc68', '4.0.0-rc69', '4.0.0-rc70', '4.0.0-rc71', '4.0.0-rc73', VERSION)
+            and meta.get('agent_version') in ('4.0.0-rc54', '4.0.0-rc55', '4.0.0-rc56', '4.0.0-rc57', '4.0.0-rc58', '4.0.0-rc59', '4.0.0-rc60', '4.0.0-rc61', '4.0.0-rc62', '4.0.0-rc63', '4.0.0-rc64', '4.0.0-rc65', '4.0.0-rc66', '4.0.0-rc67', '4.0.0-rc68', '4.0.0-rc69', '4.0.0-rc70', '4.0.0-rc71', '4.0.0-rc73', '4.0.0-rc74', VERSION)
             and bool(meta.get('migration_review', {}).get('base_monitoring')))
 
 
@@ -1268,7 +1269,7 @@ def upgrade_v4(target, caps, dedicated_host=False, memory_config=None, observer_
     refresh_observer = old['agent_version'] in ('4.0.0-rc6', '4.0.0-rc7', '4.0.0-rc10', '4.0.0-rc12', '4.0.0-rc13', '4.0.0-rc15', '4.0.0-rc17', '4.0.0-rc18', '4.0.0-rc19', '4.0.0-rc20', '4.0.0-rc21', '4.0.0-rc22', '4.0.0-rc23', '4.0.0-rc24', '4.0.0-rc26', '4.0.0-rc27')
     refresh_observer = refresh_observer or old['agent_version'] in ('4.0.0-rc28', '4.0.0-rc29', '4.0.0-rc30', '4.0.0-rc31', '4.0.0-rc32', '4.0.0-rc33', '4.0.0-rc34', '4.0.0-rc36', '4.0.0-rc37', '4.0.0-rc38', '4.0.0-rc39', '4.0.0-rc40', '4.0.0-rc41', '4.0.0-rc42', '4.0.0-rc43')
     refresh_observer = refresh_observer or old['agent_version'] in ('4.0.0-rc44', '4.0.0-rc45', '4.0.0-rc46', '4.0.0-rc47', '4.0.0-rc48', '4.0.0-rc49', '4.0.0-rc50', '4.0.0-rc51', '4.0.0-rc52', '4.0.0-rc53', '4.0.0-rc54', '4.0.0-rc55', '4.0.0-rc56', '4.0.0-rc57', '4.0.0-rc58', '4.0.0-rc59', '4.0.0-rc60')
-    refresh_observer = refresh_observer or old['agent_version'] in ('4.0.0-rc61', '4.0.0-rc62', '4.0.0-rc63', '4.0.0-rc64', '4.0.0-rc65', '4.0.0-rc66', '4.0.0-rc67', '4.0.0-rc68', '4.0.0-rc69', '4.0.0-rc70', '4.0.0-rc71', '4.0.0-rc73') or observer_oom
+    refresh_observer = refresh_observer or old['agent_version'] in ('4.0.0-rc61', '4.0.0-rc62', '4.0.0-rc63', '4.0.0-rc64', '4.0.0-rc65', '4.0.0-rc66', '4.0.0-rc67', '4.0.0-rc68', '4.0.0-rc69', '4.0.0-rc70', '4.0.0-rc71', '4.0.0-rc73', '4.0.0-rc74') or observer_oom
     if dedicated_host and (not refresh_observer or cron is not None):
         raise RuntimeError('dedicated:incompatible_publisher_or_observer')
     if not refresh_observer:
