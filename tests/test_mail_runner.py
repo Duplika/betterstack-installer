@@ -22,7 +22,7 @@ class Clock(dt.datetime):
 
 
 class Runner(unittest.TestCase):
-    def simulate(self, payload, check='APTO_PARA_REINICIO', op='fleet-reboot', preview='no'):
+    def simulate(self, payload, check='APTO_PARA_REINICIO', op='fleet-reboot', preview='no', minute=0, after_wait=None, oversleep=0):
         with tempfile.TemporaryDirectory() as d:
             script = (OPS/'run.py').read_text()
             # Isolate the production state path and domain. Use the actual rest of the runner.
@@ -33,6 +33,12 @@ class Runner(unittest.TestCase):
             self.assertNotIn('/var/lib/semaphore/cpanel-reboot',script)
             args=['run.py',op,'one.example.org','22','example','t1_sample_logs',preview]
             commands=[]
+            moment = [START + dt.timedelta(minutes=minute)]
+            def sleep(seconds):
+                self.assertGreater(seconds, 0)
+                self.assertLessEqual(seconds, 60)
+                self.assertEqual(moment[0].minute,25)
+                moment[0] += dt.timedelta(seconds=seconds+oversleep)
             def ssh(argv,**kw):
                 action=argv[-1]
                 commands.append(action)
@@ -43,13 +49,14 @@ class Runner(unittest.TestCase):
                 res=MagicMock()
                 res.__enter__.return_value.status=200
                 if not isinstance(req,str):
-                    res.__enter__.return_value.read.return_value=payload if b'window_end' in req.data else str(int(START.timestamp())).encode()
+                    answer = after_wait if after_wait is not None and moment[0].minute >= 26 else payload
+                    res.__enter__.return_value.read.return_value=answer if b'window_end' in req.data else str(int(START.timestamp())).encode()
                 return res
             env=dict(CPANEL_ROUND_START=str(int(START.timestamp())),CPANEL_OP_KEY='ZGVtbw==',
                      BETTERSTACK_SQL_USER='demo',BETTERSTACK_SQL_PASSWORD='demo')
             scope={'__file__':str(OPS/'run.py')}
             code=0
-            with patch.dict(os.environ,env,clear=True),patch.object(sys,'argv',args),patch('datetime.datetime',Clock),patch('time.time',return_value=START.timestamp()),patch('subprocess.run',side_effect=ssh),patch('urllib.request.urlopen',side_effect=query),redirect_stdout(StringIO()):
+            with patch.object(Clock,'now',lambda tz=None:moment[0].astimezone(tz)), patch('time.sleep',side_effect=sleep), patch.dict(os.environ,env,clear=True),patch.object(sys,'argv',args),patch('datetime.datetime',Clock),patch('time.time',return_value=START.timestamp()),patch('subprocess.run',side_effect=ssh),patch('urllib.request.urlopen',side_effect=query),redirect_stdout(StringIO()):
                 try:
                     exec(compile(script, 'run.py', 'exec'),scope)
                 except SystemExit as exc:
@@ -84,3 +91,21 @@ class Runner(unittest.TestCase):
 
     def test_simulation(self):
         self.assertEqual(self.simulate(b'',preview='yes'),(0,['health','check-reboot']))
+
+    def test_final_slot_rechecks_health_and_close(self):
+        code, commands = self.simulate(b'',minute=25,after_wait=b'1\n')
+        self.assertEqual((code,commands),(0,['health','check-reboot','health','reboot']))
+
+    def test_final_slot_still_missing(self):
+        code, commands = self.simulate(b'',minute=25)
+        self.assertEqual((code,commands),(75,['health','check-reboot']*2))
+
+    def test_final_slot_no_extension(self):
+        code, commands = self.simulate(b'',minute=25,after_wait=b'1\n',oversleep=240)
+        self.assertNotEqual(code,0)
+        self.assertNotIn('reboot',commands)
+
+    def test_final_slot_already_received_or_unneeded(self):
+        self.assertEqual(self.simulate(b'1\n',minute=25),(0,['health','reboot']))
+        self.assertEqual(self.simulate(b'',check='SIN_REINICIO',minute=25),(0,['health','check-reboot']))
+        self.assertEqual(self.simulate(b'',minute=26),(75,['health','check-reboot']))
