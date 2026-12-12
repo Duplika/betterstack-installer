@@ -1,0 +1,57 @@
+"""Offline coverage for recognized health and memory profiles."""
+import copy
+import hashlib
+import json
+import unittest
+from unittest.mock import patch
+import installer as api
+import collector
+
+
+class Profiles(unittest.TestCase):
+    def setUp(self):
+        self.meta = {
+            'agent_version': '4.0.0-rc67', 'pipeline_variant': 'observer-v4',
+            'monitoring_policy': 'essential-base-v1',
+            'baseline': {str(api.BASE/'health.py'): api.EVIDENCE_HEALTH,
+                         str(api.BASE/'identity.py'): api.EVIDENCE_IDENTITY}}
+
+    def test_reviewed_pair(self):
+        self.assertTrue(api.evidence_profile(self.meta))
+        for name in ('health.py', 'identity.py'):
+            bad = copy.deepcopy(self.meta)
+            bad['baseline'][str(api.BASE/name)] = 'a'*64
+            self.assertFalse(api.evidence_profile(bad))
+
+    def test_wrong_profile_or_version(self):
+        for key,value in [('pipeline_variant','unknown'),('monitoring_policy','dedicated-host-v1'),
+                          ('agent_version','4.0.0-rc70'),('agent_version',api.VERSION)]:
+            self.assertFalse(api.evidence_profile(dict(self.meta, **{key:value})))
+        self.assertTrue(api.evidence_profile(dict(self.meta,agent_version=api.VERSION,
+                                                health_profile=api.EVIDENCE_PROFILE)))
+
+    def test_file_drift(self):
+        with patch.object(api.identity,'read',return_value=b'changed'):
+            with self.assertRaisesRegex(RuntimeError, 'evidence_module_changed'):
+                api.verify_evidence_module()
+
+    def test_reviewed_upgrade(self):
+        files=json.loads((api.HERE/'upgrade_rc71.json').read_text())
+        self.assertEqual(files['identity.py'],api.EVIDENCE_IDENTITY)
+        self.assertNotEqual(files['health.py'],api.EVIDENCE_HEALTH)
+
+    def test_memory_filter_is_idempotent(self):
+        old = {'config_path':'example','vector_binary':'vector'}
+        source = dict(sources={key:{} for key in ('host','host_slow','observer_metrics','observer_logs')},
+                      transforms={'host_essential':dict(type='filter',inputs=['host_format'],condition='true')},
+                      sinks={'metrics':dict(inputs=['metrics_json'])})
+        with patch.object(api,'load',return_value=source), patch.object(collector,'read_swap'), \
+             patch.object(collector,'read_oom_kill',return_value=1) as oom, \
+             patch.object(api.context_cleanup,'validate') as validate:
+            self.assertIs(api.dedicated_memory_plan(old),source)
+            self.assertIsNone(api.dedicated_memory_plan(old,True))
+            self.assertEqual(source['transforms']['host_essential']['condition'].count('!includes'),1)
+            self.assertEqual(validate.call_count,2)
+            oom.return_value=None
+            with self.assertRaisesRegex(RuntimeError,'oom_counter_missing'):
+                api.dedicated_memory_plan(old,True)
