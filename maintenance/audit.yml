@@ -2,6 +2,7 @@
 - name: Revisar el servidor mediante su cuenta SSH de auditoría
   hosts: "{{ audit_scope | default('all') }}"
   throttle: 3
+  vars_files: [access-modes.yml]
   gather_facts: false
   vars:
     usar_uptime: "{{ inventory_hostname in groups.get('vps_cpanel_verificados', []) }}"
@@ -122,7 +123,7 @@
 
     - name: Preparar el resultado por servidor
       ansible.builtin.set_fact:
-        fleet_result: "{{ inventory_hostname | fleet_row(audit | default({}), fleet_telemetry | default(''), fleet_error | default(''), backup_contract | default(''), cpanel_min_version | default(none)) }}"
+        fleet_result: "{{ inventory_hostname | fleet_row(audit | default({}), fleet_telemetry | default(''), fleet_error | default(''), backup_contract | default(''), cpanel_min_version | default(none)) | combine({'mode': expected_modes.get(ansible_host, 'staged')}) }}"
 
     - name: Simular la actualización de JetBackup con el resultado de la auditoría
       vars:
@@ -154,6 +155,13 @@
           cPanel mínimo {{ results[0].cpanel_minimo }}
           Pendientes de cPanel | {{ results | selectattr('cpanel_estado', 'equalto', 'Pendiente') | map(attribute='servidor') | join(', ') or '—' }}
           cPanel sin verificar | {{ results | selectattr('cpanel_estado', 'equalto', 'Sin verificar') | map(attribute='servidor') | join(', ') or '—' }}
+          {% set plan = results | audit_plan %}
+          Lote sugerido para aprobación de paquetes | {{ ('update:' ~ plan.packages | join(',')) if plan.packages else '—' }}
+          Lote sugerido para aprobación de JetBackup | {{ ('jetbackup:' ~ plan.jetbackup | join(',')) if plan.jetbackup else '—' }}
+          Pendientes sin permiso de instalación | {{ plan.staged | join(', ') or '—' }}
+          Pendientes con programación propia | {{ plan.automatic | join(', ') or '—' }}
+          Reinicio requerido | {{ plan.reboot | join(', ') or '—' }}
+          Revisión incompleta | {{ plan.review | join(', ') or '—' }}
           Servidor | cPanel | Estado cPanel | Paquetes | Reinicio | Vector | JetBackup (base / integración / canal / parche) | Actualización JetBackup | Telemetría Better Stack | Error
           {% for host in ansible_play_hosts_all | sort %}
           {% set r = hostvars[host].fleet_result %}
@@ -164,3 +172,45 @@
       ansible.builtin.assert:
         that: fleet_result.error == ''
         fail_msg: "{{ fleet_result.error }}"
+
+    - name: Confirmar en Better Stack solo una auditoría completa del inventario
+      delegate_to: localhost
+      vars:
+        vps_run: "{{ audit_scope | default('all') == 'vps_cpanel_verificados' }}"
+        expected: "{{ groups.get('vps_cpanel_verificados' if vps_run | bool else 'compartidos', []) }}"
+        reports: "{{ ansible_play_hosts_all | map('extract', hostvars, 'fleet_result') | list }}"
+        signal_url: "{{ lookup('env', 'CPANEL_HB_VPS' if vps_run | bool else 'CPANEL_HB_SHARED') }}"
+      when:
+        - not ansible_check_mode
+        - audit_scope | default('all') in ['all', 'vps_cpanel_verificados']
+        - not vps_run | bool or review_target | default('') == 'todos_verificados'
+        - lookup('env','SEMAPHORE_WORKFLOW_ID') in ['', '0']
+      block:
+        - name: Exigir cobertura completa y resultados concluyentes
+          run_once: true
+          ansible.builtin.assert:
+            that:
+              - expected | length > 0
+              - expected | sort == ansible_play_hosts_all | sort
+              - ansible_play_hosts | length == expected | length
+              - (reports | audit_plan).review | length == 0
+            fail_msg: Auditoría incompleta. No se enviará la señal de éxito.
+        - name: Validar destino privado
+          run_once: true
+          ansible.builtin.assert:
+            that: signal_url is match('^https://incidents[.]betterstack[.]com/api/v1/heartbeat/[a-zA-Z0-9_-]+$')
+          no_log: true
+        - name: Enviar la señal sin datos de servidores
+          run_once: true
+          ansible.builtin.uri:
+            url: "{{ signal_url }}"
+            method: GET
+            follow_redirects: none
+            use_netrc: false
+            timeout: 10
+            status_code: [200, 201, 202, 204]
+          register: delivery
+          until: delivery.status | default(-1) in [200, 201, 202, 204]
+          retries: 2
+          delay: 3
+          no_log: true
