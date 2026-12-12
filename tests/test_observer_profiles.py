@@ -61,3 +61,23 @@ class Profiles(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'unreviewed_reseller'):
                 api.reviewed_daily_publisher(text)
         self.assertFalse(api.reviewed_reseller_retry(b'duplika-lve-daily-1.4'))
+
+    def test_retry_publisher_identity_and_tampering(self):
+        original = b"release = 'duplika-lve-daily-1.4.1'"
+        self.assertEqual(len(api.RESELLER_PUBLISHERS), 3)
+        for digest in api.RESELLER_PUBLISHERS:
+            self.assertRegex(digest, r'^[0-9a-f]{64}$')
+        with patch.object(api,'RESELLER_PUBLISHERS',{hashlib.sha256(original).hexdigest()}):
+            self.assertIs(api.reviewed_daily_publisher(original), original)
+            with self.assertRaisesRegex(RuntimeError, 'unreviewed_reseller'):
+                api.reviewed_daily_publisher(original + b' ')
+        invalid = original + b'\n('
+        with patch.object(api,'RESELLER_PUBLISHERS',{hashlib.sha256(invalid).hexdigest()}):
+            with self.assertRaises(SyntaxError):
+                api.reviewed_daily_publisher(invalid)
+
+    def test_preserve_prior_evidence_only_if_marked(self):
+        for version in ('4.0.0-rc73', '4.0.0-rc75'):
+            self.assertFalse(api.evidence_profile(dict(self.meta, agent_version=version)))
+            self.assertTrue(api.evidence_profile(dict(self.meta, agent_version=version,
+                                                       health_profile=api.EVIDENCE_PROFILE)))
