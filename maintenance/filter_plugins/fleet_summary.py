@@ -3,20 +3,24 @@ import re
 
 
 def jetbackup_report(lines):
-    # JetBackup RELEASE changelog, 2026-12-09 (JB5-Base #2810).
+    # https://changelog.jetbackup.com/jetbackup/5/base/ (JB5-Base #2810, #2809)
+    minimums = {(5, 4, 2): (10, 8), (5, 4, 3): (3, 3)}
     # The cPanel integration has its own build, independent of Base.
     pattern = (r"^JetBackup - Base (\d+\.\d+\.\d+\.\d+)\s*\|\s*cPanel Panel "
                r"(\d+\.\d+\.\d+\.\d+)\s*\(Current Tier ([A-Za-z]+)\)")
-    for line in lines:
-        match = re.match(pattern, line, re.I)
-        if match:
-            base, panel, tier = match.groups()
-            release = tuple(map(int, base.split(".")))
-            cp = tuple(map(int, panel.split(".")))
-            status = "Sin verificar"
-            if release[:3] == cp[:3] == (5, 4, 2) and tier.upper() in ("RELEASE", "STABLE"):
-                status = "Cumple referencia" if release[-1] >= 10 and cp[-1] >= 8 else "Pendiente"
-            return f"{base} / cPanel {panel} / {tier.upper()} / {status}"
+    reports = [line for line in lines if line.lower().startswith("jetbackup - base ")]
+    if len(reports) != 1:
+        return "Sin verificar"
+    match = re.match(pattern, reports[0], re.I)
+    if match:
+        base, panel, tier = match.groups()
+        release = tuple(map(int, base.split(".")))
+        cp = tuple(map(int, panel.split(".")))
+        status = "Sin verificar"
+        limits = minimums.get(release[:3])
+        if limits and cp[:3] == release[:3] and tier.upper() in ("RELEASE", "STABLE"):
+            status = "Cumple referencia" if release[-1] >= limits[0] and cp[-1] >= limits[1] else "Pendiente"
+        return f"{base} / cPanel {panel} / {tier.upper()} / {status}"
     return "Sin verificar"
 
 
@@ -65,7 +69,9 @@ def fleet_row(host, audit, telemetry, error, backup_contract="", minimum=None):
         minimum = "138.0.40"
     cpanel, status = cpanel_report(lines, minimum)
     packages = "Sin verificar"
-    if "Paquetes al día" in lines:
+    if any(s.startswith("Tiempo agotado consultando repositorios") for s in lines):
+        packages = "Tiempo agotado"
+    elif "Paquetes al día" in lines:
         packages = "Al día"
     elif "Hay actualizaciones disponibles" in lines:
         packages = "Pendientes"
