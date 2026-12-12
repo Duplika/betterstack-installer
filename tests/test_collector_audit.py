@@ -31,3 +31,9 @@ class Audit(unittest.TestCase):
         ok,line = collectors.review(self.item,error)
         self.assertFalse(ok)
         self.assertNotIn('private',line)
+
+    def test_serialized_id(self):
+        for value in ('1',1):
+            self.assertTrue(collectors.review(('one.example.org',[value,'t1_sample']),lambda sql:self.row)[0])
+        for value in (True,'-1','1.0','01','1 bad'):
+            self.assertFalse(collectors.review(('one.example.org',[value,'t1_sample']),lambda sql:self.row)[0])
