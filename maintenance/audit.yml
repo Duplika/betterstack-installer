@@ -36,6 +36,20 @@
                   -o ServerAliveInterval=15 -o ServerAliveCountMax=2
               timeout: 330
               register: audit
+              # One retry only on standalone audits with a transient DNF/JetApps result.
+              # Reuse the pinned read-only command. Never retry a workflow installation.
+              retries: 1
+              delay: 45
+              until: >-
+                audit_scope | default('all') not in ['all','vps_cpanel_verificados']
+                or lookup('env','SEMAPHORE_WORKFLOW_ID') not in ['', '0']
+                or audit.unreachable | default(false)
+                or audit.rc | default(-1) not in [0,1]
+                or not (
+                  'Tiempo agotado consultando repositorios' in (audit.stdout | default(''))
+                  or ('JetBackup - Base ' in (audit.stdout | default(''))
+                      and 'JetApps Installed Version:' not in (audit.stdout | default('')))
+                )
               changed_when: false
               failed_when: false
               ignore_unreachable: true
