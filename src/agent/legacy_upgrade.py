@@ -20,7 +20,7 @@ def reviewed_minimal_base(old):
     import legacy_essential
     import base_monitoring
     review = old.get('migration_review') or {}
-    return (old.get('agent_version') in ('4.0.0-rc70', '4.0.0-rc74')
+    return (old.get('agent_version') in ('4.0.0-rc70', '4.0.0-rc74', '4.0.0-rc75')
             and old.get('monitoring_policy') == base_monitoring.POLICY
             and old.get('base_template_id') == base_monitoring.TEMPLATE
             and review.get('minimal_host') == minimal_host.MARKER
