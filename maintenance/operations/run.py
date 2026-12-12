@@ -125,6 +125,7 @@ with tempfile.TemporaryDirectory() as tmp:
     retry_backup = (not fleet_round and (city_reboot or host == "benita.duplika.com") and action == "reboot"
                     and opening <= started < closing)
     slots = [opening + timedelta(minutes=m) for m in (10, 20, 25)]
+    waited_for_mail = False
     while True:
         if retry_backup and datetime.now(argentina) >= closing:
             sys.exit("DIFERIDO: terminó la ventana de reinicio")
@@ -151,6 +152,13 @@ with tempfile.TemporaryDirectory() as tmp:
                 if states == ["SIN_REINICIO"]:
                     print("SIN_REINICIO")
                     sys.exit(0)
+                # mail-window-rc3: the final publisher may start at minute 25.
+                # Wait at most once, then recheck every prerequisite from scratch.
+                remaining = (opening + timedelta(minutes=26) - datetime.now(argentina)).total_seconds()
+                if fleet_round and not waited_for_mail and 0 < remaining <= 60:
+                    waited_for_mail = True
+                    time.sleep(remaining)
+                    continue
                 print(WAIT, flush=True)
                 sys.exit(75)
         if install and preview == "yes":
