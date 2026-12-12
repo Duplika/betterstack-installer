@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 import base_monitoring
+import error_aggregation
 import collector
 import config
 import installer
@@ -29,6 +30,21 @@ class TransportTests(unittest.TestCase):
             self.assertFalse(legacy_upgrade.reviewed_minimal_base(dict(meta, migration_review=other)))
         for k in ['agent_version', 'monitoring_policy', 'base_template_id']:
             self.assertFalse(legacy_upgrade.reviewed_minimal_base(dict(meta, **{k:'other'})))
+
+        no_aliases = review.copy()
+        del no_aliases['filesystem_aliases'], no_aliases['live_mount_flags']
+        no_aliases['error_aggregation'] = error_aggregation.MARKER
+        clean = dict(meta, migration_review=no_aliases,
+                     pipeline_variant='almalinux-wordpress-minimal-v4')
+        self.assertTrue(legacy_upgrade.reviewed_minimal_base(clean))
+        self.assertFalse(legacy_upgrade.reviewed_minimal_base(dict(
+            clean, pipeline_variant='almalinux-wordpress-v2')))
+        for key in ('filesystem_aliases', 'live_mount_flags'):
+            partial = dict(no_aliases, **{key:review[key]})
+            self.assertFalse(legacy_upgrade.reviewed_minimal_base(dict(
+                clean, migration_review=partial)))
+        del no_aliases['error_aggregation']
+        self.assertFalse(legacy_upgrade.reviewed_minimal_base(clean))
 
     def test_keep_only_identical_graph_with_same_owner(self):
         target = dict(host='vps.example.org',server_ip='192.0.2.4')
