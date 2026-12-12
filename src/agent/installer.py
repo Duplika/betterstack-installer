@@ -773,6 +773,7 @@ def validate_v4_upgrade(target, caps):
     reviewed_versions['4.0.0-rc47'] = 'upgrade_rc47.json'
     reviewed_versions['4.0.0-rc60'] = 'upgrade_rc60.json'
     reviewed_versions['4.0.0-rc61'] = 'upgrade_rc61.json'
+    reviewed_versions['4.0.0-rc70'] = 'upgrade_rc70.json'
     reviewed_versions['4.0.0-rc69'] = 'upgrade_rc69.json'
     reviewed_versions['4.0.0-rc68'] = 'upgrade_rc68.json'
     reviewed_versions['4.0.0-rc67'] = 'upgrade_rc67.json'
@@ -811,6 +812,11 @@ def validate_v4_upgrade(target, caps):
         if all(old.get('baseline', {}).get(str(BASE / name)) == digest
                for name, digest in backport.items()):
             reviewed.update(backport)
+    # Some older observer profiles carry the exact rc70 maintenance pair.
+    if previous in ('4.0.0-rc58', '4.0.0-rc61', '4.0.0-rc63', '4.0.0-rc67') and old.get('pipeline_variant') == 'observer-v4':
+        pair = {name: load(HERE / 'upgrade_rc70.json')[name] for name in ('identity.py', 'health.py')}
+        if all(old['baseline'].get(str(BASE / name)) == value for name, value in pair.items()):
+            reviewed.update(pair)
     for path in runtime_files() + [UNITS / (NAME + '.service'), UNITS / (NAME + '.timer')]:
         if hashlib.sha256(identity.read(path)).hexdigest() != reviewed[path.name]:
             raise RuntimeError('upgrade:unreviewed_v4_runtime')
@@ -821,7 +827,7 @@ def validate_v4_upgrade(target, caps):
     had_storage = previous in ('4.0.0-rc15', '4.0.0-rc17', '4.0.0-rc18', '4.0.0-rc19', '4.0.0-rc20', '4.0.0-rc21', '4.0.0-rc22', '4.0.0-rc23', '4.0.0-rc24', '4.0.0-rc26', '4.0.0-rc27')
     had_storage = had_storage or previous in ('4.0.0-rc28', '4.0.0-rc29', '4.0.0-rc30', '4.0.0-rc31', '4.0.0-rc32', '4.0.0-rc33', '4.0.0-rc34', '4.0.0-rc36', '4.0.0-rc37', '4.0.0-rc38', '4.0.0-rc39', '4.0.0-rc40', '4.0.0-rc41', '4.0.0-rc42', '4.0.0-rc43')
     had_storage = had_storage or previous in ('4.0.0-rc44', '4.0.0-rc45', '4.0.0-rc46', '4.0.0-rc47', '4.0.0-rc48', '4.0.0-rc49', '4.0.0-rc50', '4.0.0-rc51', '4.0.0-rc52', '4.0.0-rc53', '4.0.0-rc54', '4.0.0-rc55', '4.0.0-rc56', '4.0.0-rc57', '4.0.0-rc58', '4.0.0-rc59', '4.0.0-rc60')
-    had_storage = had_storage or previous in ('4.0.0-rc61', '4.0.0-rc62', '4.0.0-rc63', '4.0.0-rc64', '4.0.0-rc65', '4.0.0-rc66', '4.0.0-rc67', '4.0.0-rc68', '4.0.0-rc69')
+    had_storage = had_storage or previous in ('4.0.0-rc61', '4.0.0-rc62', '4.0.0-rc63', '4.0.0-rc64', '4.0.0-rc65', '4.0.0-rc66', '4.0.0-rc67', '4.0.0-rc68', '4.0.0-rc69', '4.0.0-rc70')
     if had_storage:
         expected += storage_paths()
     if (old.get('pipeline_variant') != 'observer-v4' or old.get('configuration_schema') != SCHEMA
@@ -936,7 +942,60 @@ DAILY_MARKER = b"event_kind='account_resource_daily_complete', "
 DAILY_PUBLISHER = b"publisher='duplika-lve-daily', collector_release='duplika-lve-daily-1.1', "
 
 
+def reviewed_web_publisher(script):
+    """Rebuild only from a recognized publisher, retaining date recovery."""
+    from collector import daily_web_samples
+    sample = inspect.getsource(daily_web_samples).encode() + b'\n\n'
+    call = b"""    try:
+        summary['web_coverage'] = daily_web_samples(rows, day, 10)
+    except Exception:
+        summary['web_coverage'] = {'version': 2, 'error': True}
+"""
+    if b'def daily_web_samples(' in script:
+        if script.count(sample) != 1 or script.count(call) != 1:
+            raise RuntimeError('upgrade:unreviewed_lve_daily_script')
+        clean = script.replace(sample, b'', 1).replace(call, b'', 1)
+        clean = clean.replace(b'duplika-lve-daily-1.4', b'duplika-lve-daily-1.3')
+    elif b'def web_sample(' in script:
+        if hashlib.sha256(script).hexdigest() not in WEB_PREVIOUS:
+            raise RuntimeError('upgrade:unreviewed_lve_daily_script')
+        start = script.index(b'def web_sample(')
+        end = script.index(b'def run(', start)
+        clean = script[:start] + script[end:]
+        start = clean.index(b'    deadline = time.monotonic() + 10')
+        end = clean.index(b'    events = ', start)
+        clean = clean[:start] + clean[end:]
+    elif hashlib.sha256(script).hexdigest() in WEB_BASES:
+        clean = script
+    else:
+        return None
+    if hashlib.sha256(clean).hexdigest() not in WEB_BASES:
+        raise RuntimeError('upgrade:unreviewed_lve_daily_base')
+    updated = clean.replace(b'def run(', sample + b'def run(', 1)
+    updated = updated.replace(b'    events = ', call + b'    events = ', 1)
+    updated = updated.replace(b'duplika-lve-daily-1.3', b'duplika-lve-daily-1.4')
+    compile(updated, 'duplika-lve-daily', 'exec')
+    return updated
+
+
+WEB_PREVIOUS = {
+    '6016537ca2e8c3590b3faec33e8d97c0e6d7102d7754f4875a84c7236cabf61b',
+    '04bf44025fa1628b5a2fdd0a5161385e65b4f8022b239f9366f5250d68dee89d',
+    'c298927e02500d730ba11866461d8bc0e599aca19e02a55a5a640c548e86e36a',
+    'f288ccc6d8b94e42e359b30490ad7f55914c9175d50b5e732a610e6581ea11a3',
+}
+WEB_BASES = {
+    '4ecb2eaa0fac3483db98bc7ed07034641aeed519eb96cd5b4be3da24dff61082',
+    '612d8a8a2eced512846069aac4730e409c66672c4aba42a95ea039af3238667e',
+    '4eb94bcf1d2b0c5deba22314665a8ee92f69be159172a8c414fb300018a2a21c',
+    '69896b625f0a963e600b64e7912acbeccde959a800188f72308c575af622c194',
+}
+
+
 def reviewed_daily_publisher(script):
+    upgraded = reviewed_web_publisher(script)
+    if upgraded is not None:
+        return upgraded
     from collector import reseller_summary
     # Pilots already implement this format, including their own date recovery logic.
     if hashlib.sha256(script).hexdigest() in {
@@ -967,7 +1026,7 @@ def reviewed_daily_publisher(script):
         if updated.count(before) != 1:
             raise RuntimeError('upgrade:unexpected_daily_format')
         updated = updated.replace(before, after, 1)
-    return updated
+    return reviewed_web_publisher(updated) or updated
 
 
 def update_daily_publisher():
@@ -1008,7 +1067,7 @@ PROC_MEMORY_METRICS = {'memory_total_bytes', 'memory_available_bytes',
 
 def eligible_memory_observer(meta):
     return (meta.get('pipeline_variant') == 'observer-v4'
-            and meta.get('agent_version') in ('4.0.0-rc54', '4.0.0-rc55', '4.0.0-rc56', '4.0.0-rc57', '4.0.0-rc58', '4.0.0-rc59', '4.0.0-rc60', '4.0.0-rc61', '4.0.0-rc62', '4.0.0-rc63', '4.0.0-rc64', '4.0.0-rc65', '4.0.0-rc66', '4.0.0-rc67', '4.0.0-rc68', '4.0.0-rc69', VERSION)
+            and meta.get('agent_version') in ('4.0.0-rc54', '4.0.0-rc55', '4.0.0-rc56', '4.0.0-rc57', '4.0.0-rc58', '4.0.0-rc59', '4.0.0-rc60', '4.0.0-rc61', '4.0.0-rc62', '4.0.0-rc63', '4.0.0-rc64', '4.0.0-rc65', '4.0.0-rc66', '4.0.0-rc67', '4.0.0-rc68', '4.0.0-rc69', '4.0.0-rc70', VERSION)
             and bool(meta.get('migration_review', {}).get('base_monitoring')))
 
 
@@ -1153,7 +1212,7 @@ def upgrade_v4(target, caps, dedicated_host=False, memory_config=None, observer_
     refresh_observer = old['agent_version'] in ('4.0.0-rc6', '4.0.0-rc7', '4.0.0-rc10', '4.0.0-rc12', '4.0.0-rc13', '4.0.0-rc15', '4.0.0-rc17', '4.0.0-rc18', '4.0.0-rc19', '4.0.0-rc20', '4.0.0-rc21', '4.0.0-rc22', '4.0.0-rc23', '4.0.0-rc24', '4.0.0-rc26', '4.0.0-rc27')
     refresh_observer = refresh_observer or old['agent_version'] in ('4.0.0-rc28', '4.0.0-rc29', '4.0.0-rc30', '4.0.0-rc31', '4.0.0-rc32', '4.0.0-rc33', '4.0.0-rc34', '4.0.0-rc36', '4.0.0-rc37', '4.0.0-rc38', '4.0.0-rc39', '4.0.0-rc40', '4.0.0-rc41', '4.0.0-rc42', '4.0.0-rc43')
     refresh_observer = refresh_observer or old['agent_version'] in ('4.0.0-rc44', '4.0.0-rc45', '4.0.0-rc46', '4.0.0-rc47', '4.0.0-rc48', '4.0.0-rc49', '4.0.0-rc50', '4.0.0-rc51', '4.0.0-rc52', '4.0.0-rc53', '4.0.0-rc54', '4.0.0-rc55', '4.0.0-rc56', '4.0.0-rc57', '4.0.0-rc58', '4.0.0-rc59', '4.0.0-rc60')
-    refresh_observer = refresh_observer or old['agent_version'] in ('4.0.0-rc61', '4.0.0-rc62', '4.0.0-rc63', '4.0.0-rc64', '4.0.0-rc65', '4.0.0-rc66', '4.0.0-rc67', '4.0.0-rc68', '4.0.0-rc69') or observer_oom
+    refresh_observer = refresh_observer or old['agent_version'] in ('4.0.0-rc61', '4.0.0-rc62', '4.0.0-rc63', '4.0.0-rc64', '4.0.0-rc65', '4.0.0-rc66', '4.0.0-rc67', '4.0.0-rc68', '4.0.0-rc69', '4.0.0-rc70') or observer_oom
     if dedicated_host and (not refresh_observer or cron is not None):
         raise RuntimeError('dedicated:incompatible_publisher_or_observer')
     if not refresh_observer:
