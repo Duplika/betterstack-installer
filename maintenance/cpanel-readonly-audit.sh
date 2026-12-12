@@ -54,7 +54,8 @@ if jb_version=$(timeout -k 5 20 /usr/bin/jetbackup5 --version 2>/dev/null); then
   printf '%s\n' "$jb_version" | sed -n '/^JetBackup - Base /{p;q;}'
 fi
 # Compare only the vendor's version for the configured tier in the fleet report.
-if jet_info=$(timeout -k 5 35 /usr/bin/jetapps --info jetbackup5-cpanel 2>/dev/null); then
+# jetapps --info can clean all enabled repos. Preserve partial DNF metadata for the retry.
+if (( errors == 0 )) && jet_info=$(timeout -k 5 35 /usr/bin/jetapps --info jetbackup5-cpanel 2>/dev/null); then
   printf '%s\n' "$jet_info" | sed -nE '/^(Package|Available Tiers|Current Tier|Installed Version): /s/^/JetApps /p'
 fi
 exit "$errors"
