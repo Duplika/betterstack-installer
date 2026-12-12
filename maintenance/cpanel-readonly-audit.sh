@@ -16,11 +16,13 @@ if command -v dnf >/dev/null; then
 else
   packages=yum
 fi
-timeout -k 10 180 "$packages" -q --setopt='*.skip_if_unavailable=False' check-update
+budget=180
+if [[ $(hostname -f) == iesso.duplika.com ]]; then budget=300; fi
+timeout -k 10 "$budget" "$packages" -q --setopt='*.skip_if_unavailable=False' check-update
 case $? in
   0) echo "Paquetes al día";;
   100) echo "Hay actualizaciones disponibles";;
-  124|137) echo "Tiempo agotado consultando repositorios (180 s)"; errors=1;;
+  124|137) echo "Tiempo agotado consultando repositorios ($budget s)"; errors=1;;
   *) echo "Error consultando repositorios"; errors=1;;
 esac
 reboot_report=$(timeout -k 5 30 needs-restarting -r 2>&1)
