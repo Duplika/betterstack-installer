@@ -9,6 +9,8 @@ import subprocess
 import sys
 import time
 
+from mail_window import WAIT
+
 ARGENTINA = timezone(timedelta(hours=-3))
 SLOTS = (0, 10, 20, 25)
 
@@ -78,6 +80,7 @@ def execute(hosts, simulate, now=lambda: datetime.now(ARGENTINA), sleep=time.sle
                     incomplete.append(name)
                     print(name, "SIN VERIFICAR", flush=True)
                 if real and any(reason in result.stdout for reason in (
+                    WAIT,
                     "DIFERIDO: JetBackup tiene trabajo activo o pendiente",
                     "DIFERIDO: el respaldo diario aún no terminó hoy",
                 )):
