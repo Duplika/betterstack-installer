@@ -424,11 +424,14 @@ WantedBy=timers.target
 """
 
 
-def activate(target, caps, config, profile_path, services, oneshots, original_paths, vector, pipeline_variant="observer-v4", migration_review=None, storage_enabled=False, storage_preserved=False):
+def activate(target, caps, config, profile_path, services, oneshots, original_paths, vector, pipeline_variant="observer-v4", migration_review=None, storage_enabled=False, storage_preserved=False, retain_evidence=False):
     python = trusted_executable(sys.executable)
     if not python or not re.fullmatch(r'/[A-Za-z0-9_./-]+', python):
         raise RuntimeError('unsafe_python_interpreter')
     for name in ('identity.py', 'health.py', 'capabilities.py'):
+        if name == 'health.py' and retain_evidence:
+            verify_evidence_module()
+            continue
         write(BASE / name, (HERE / name).read_bytes())
     service = '''[Unit]
 Description=Duplika v4 hourly identity and maintenance observations
@@ -477,6 +480,9 @@ WantedBy=timers.target
         'target': target, 'capabilities': caps, 'pipeline_variant': pipeline_variant, 'config_path': str(config), 'profile_path': str(profile_path),
         'services': services + [NAME + '.timer'], 'oneshots': oneshots,
         'vector_binary': vector, 'critical_paths': critical, 'baseline': identity.snapshot(critical, str(config))}
+    if retain_evidence:
+        verify_evidence_module()
+        meta['health_profile'] = EVIDENCE_PROFILE
     if pipeline_variant == 'observer-v4' and (CLOUD / 'collector.py').read_bytes() == (HERE / 'collector.py').read_bytes():
         meta['resource_sampling'] = ({'processes_seconds': None, 'lve_seconds': 900, 'history_only': True, 'access_default': False, 'inventory_seconds': 43200, **({'disk_io_seconds': 300} if load(profile_path).get('disk_io_observer') else {})}
             if load(profile_path).get('monitoring_policy') == 'essential-v1' else {'processes_seconds': 300, 'lve_seconds': 300})
@@ -741,6 +747,29 @@ def reviewed_os_minor_update(old, caps):
             and caps == dict(previous, os_version='9.9'))
 
 
+# A previously deployed health extension checks storage and quota evidence.
+# Preserve it only where the exact reviewed pair is already installed. Never
+# copy it to another profile or assume that a matching local baseline suffices.
+EVIDENCE_PROFILE = 'roundcube-evidence-v1'
+EVIDENCE_HEALTH = '469e3d692b1dbc4eebd1491c6a306fd769d03e5a5877a48df047d2a98e80f4b0'
+EVIDENCE_IDENTITY = '3357c91872fd2c8f2b617970c18e5324bf0024fd060c126d496c2af6723e1e9b'
+
+
+def evidence_profile(meta):
+    version = meta.get('agent_version')
+    return (version in ('4.0.0-rc67', VERSION)
+            and (version != VERSION or meta.get('health_profile') == EVIDENCE_PROFILE)
+            and meta.get('pipeline_variant') == 'observer-v4'
+            and meta.get('monitoring_policy') == 'essential-base-v1'
+            and meta.get('baseline', {}).get(str(BASE / 'identity.py')) == EVIDENCE_IDENTITY
+            and meta.get('baseline', {}).get(str(BASE / 'health.py')) == EVIDENCE_HEALTH)
+
+
+def verify_evidence_module():
+    if hashlib.sha256(identity.read(BASE / 'health.py')).hexdigest() != EVIDENCE_HEALTH:
+        raise RuntimeError('upgrade:evidence_module_changed')
+
+
 def validate_v4_upgrade(target, caps):
     """Only reviewed, complete candidate observer layouts can migrate."""
     old = load(BASE / 'manifest.json')
@@ -773,6 +802,7 @@ def validate_v4_upgrade(target, caps):
     reviewed_versions['4.0.0-rc47'] = 'upgrade_rc47.json'
     reviewed_versions['4.0.0-rc60'] = 'upgrade_rc60.json'
     reviewed_versions['4.0.0-rc61'] = 'upgrade_rc61.json'
+    reviewed_versions['4.0.0-rc71'] = 'upgrade_rc71.json'
     reviewed_versions['4.0.0-rc70'] = 'upgrade_rc70.json'
     reviewed_versions['4.0.0-rc69'] = 'upgrade_rc69.json'
     reviewed_versions['4.0.0-rc68'] = 'upgrade_rc68.json'
@@ -817,6 +847,9 @@ def validate_v4_upgrade(target, caps):
         pair = {name: load(HERE / 'upgrade_rc70.json')[name] for name in ('identity.py', 'health.py')}
         if all(old['baseline'].get(str(BASE / name)) == value for name, value in pair.items()):
             reviewed.update(pair)
+    if evidence_profile(old):
+        verify_evidence_module()
+        reviewed.update({'identity.py': EVIDENCE_IDENTITY, 'health.py': EVIDENCE_HEALTH})
     for path in runtime_files() + [UNITS / (NAME + '.service'), UNITS / (NAME + '.timer')]:
         if hashlib.sha256(identity.read(path)).hexdigest() != reviewed[path.name]:
             raise RuntimeError('upgrade:unreviewed_v4_runtime')
@@ -827,7 +860,7 @@ def validate_v4_upgrade(target, caps):
     had_storage = previous in ('4.0.0-rc15', '4.0.0-rc17', '4.0.0-rc18', '4.0.0-rc19', '4.0.0-rc20', '4.0.0-rc21', '4.0.0-rc22', '4.0.0-rc23', '4.0.0-rc24', '4.0.0-rc26', '4.0.0-rc27')
     had_storage = had_storage or previous in ('4.0.0-rc28', '4.0.0-rc29', '4.0.0-rc30', '4.0.0-rc31', '4.0.0-rc32', '4.0.0-rc33', '4.0.0-rc34', '4.0.0-rc36', '4.0.0-rc37', '4.0.0-rc38', '4.0.0-rc39', '4.0.0-rc40', '4.0.0-rc41', '4.0.0-rc42', '4.0.0-rc43')
     had_storage = had_storage or previous in ('4.0.0-rc44', '4.0.0-rc45', '4.0.0-rc46', '4.0.0-rc47', '4.0.0-rc48', '4.0.0-rc49', '4.0.0-rc50', '4.0.0-rc51', '4.0.0-rc52', '4.0.0-rc53', '4.0.0-rc54', '4.0.0-rc55', '4.0.0-rc56', '4.0.0-rc57', '4.0.0-rc58', '4.0.0-rc59', '4.0.0-rc60')
-    had_storage = had_storage or previous in ('4.0.0-rc61', '4.0.0-rc62', '4.0.0-rc63', '4.0.0-rc64', '4.0.0-rc65', '4.0.0-rc66', '4.0.0-rc67', '4.0.0-rc68', '4.0.0-rc69', '4.0.0-rc70')
+    had_storage = had_storage or previous in ('4.0.0-rc61', '4.0.0-rc62', '4.0.0-rc63', '4.0.0-rc64', '4.0.0-rc65', '4.0.0-rc66', '4.0.0-rc67', '4.0.0-rc68', '4.0.0-rc69', '4.0.0-rc70', '4.0.0-rc71')
     if had_storage:
         expected += storage_paths()
     if (old.get('pipeline_variant') != 'observer-v4' or old.get('configuration_schema') != SCHEMA
@@ -992,7 +1025,20 @@ WEB_BASES = {
 }
 
 
+def reviewed_reseller_retry(script):
+    # Immutable 1.4.1 publisher derived from reviewed base 69896b62.
+    # Keeps the N/A exclusion and bounded retry for absent reseller data.
+    if b'duplika-lve-daily-1.4.1' not in script:
+        return False
+    if hashlib.sha256(script).hexdigest() != 'dec816edbf65d8f172de2446accb4c4bef0b495b3352867f76db59afc1ab9ed0':
+        raise RuntimeError('upgrade:unreviewed_reseller_publisher')
+    compile(script, 'duplika-lve-daily', 'exec')
+    return True
+
+
 def reviewed_daily_publisher(script):
+    if reviewed_reseller_retry(script):
+        return script
     upgraded = reviewed_web_publisher(script)
     if upgraded is not None:
         return upgraded
@@ -1067,7 +1113,7 @@ PROC_MEMORY_METRICS = {'memory_total_bytes', 'memory_available_bytes',
 
 def eligible_memory_observer(meta):
     return (meta.get('pipeline_variant') == 'observer-v4'
-            and meta.get('agent_version') in ('4.0.0-rc54', '4.0.0-rc55', '4.0.0-rc56', '4.0.0-rc57', '4.0.0-rc58', '4.0.0-rc59', '4.0.0-rc60', '4.0.0-rc61', '4.0.0-rc62', '4.0.0-rc63', '4.0.0-rc64', '4.0.0-rc65', '4.0.0-rc66', '4.0.0-rc67', '4.0.0-rc68', '4.0.0-rc69', '4.0.0-rc70', VERSION)
+            and meta.get('agent_version') in ('4.0.0-rc54', '4.0.0-rc55', '4.0.0-rc56', '4.0.0-rc57', '4.0.0-rc58', '4.0.0-rc59', '4.0.0-rc60', '4.0.0-rc61', '4.0.0-rc62', '4.0.0-rc63', '4.0.0-rc64', '4.0.0-rc65', '4.0.0-rc66', '4.0.0-rc67', '4.0.0-rc68', '4.0.0-rc69', '4.0.0-rc70', '4.0.0-rc71', VERSION)
             and bool(meta.get('migration_review', {}).get('base_monitoring')))
 
 
@@ -1134,7 +1180,7 @@ except PermissionError:
                       'oom_counter_source': 'observer' if observer_oom else 'vector' if vector_oom else 'unavailable'}
 
 
-def dedicated_memory_plan(old):
+def dedicated_memory_plan(old, already_observed=False):
     import collector
     original = load(old['config_path'])
     host_filter = original['transforms']['host_essential']
@@ -1146,10 +1192,13 @@ def dedicated_memory_plan(old):
     if collector.read_oom_kill() is None:
         raise RuntimeError('dedicated:oom_counter_missing')
     # The observer owns swap and OOM; keep the two native Vector RAM gauges.
-    host_filter['condition'] = '(' + host_filter['condition'] + ') && !includes(' + json.dumps(
+    exclude = ' && !includes(' + json.dumps(
         ['memory_swap_total_bytes', 'memory_swap_used_bytes', 'memory_oom_kill_events_total']) + ', .name)'
+    unchanged = already_observed and host_filter['condition'].endswith(exclude)
+    if not unchanged:
+        host_filter['condition'] = '(' + host_filter['condition'] + ')' + exclude
     context_cleanup.validate(original, old['vector_binary'], execute, isolate_data=True)
-    return original
+    return None if unchanged else original
 
 
 def exporter_memory_plan(old):
@@ -1212,7 +1261,7 @@ def upgrade_v4(target, caps, dedicated_host=False, memory_config=None, observer_
     refresh_observer = old['agent_version'] in ('4.0.0-rc6', '4.0.0-rc7', '4.0.0-rc10', '4.0.0-rc12', '4.0.0-rc13', '4.0.0-rc15', '4.0.0-rc17', '4.0.0-rc18', '4.0.0-rc19', '4.0.0-rc20', '4.0.0-rc21', '4.0.0-rc22', '4.0.0-rc23', '4.0.0-rc24', '4.0.0-rc26', '4.0.0-rc27')
     refresh_observer = refresh_observer or old['agent_version'] in ('4.0.0-rc28', '4.0.0-rc29', '4.0.0-rc30', '4.0.0-rc31', '4.0.0-rc32', '4.0.0-rc33', '4.0.0-rc34', '4.0.0-rc36', '4.0.0-rc37', '4.0.0-rc38', '4.0.0-rc39', '4.0.0-rc40', '4.0.0-rc41', '4.0.0-rc42', '4.0.0-rc43')
     refresh_observer = refresh_observer or old['agent_version'] in ('4.0.0-rc44', '4.0.0-rc45', '4.0.0-rc46', '4.0.0-rc47', '4.0.0-rc48', '4.0.0-rc49', '4.0.0-rc50', '4.0.0-rc51', '4.0.0-rc52', '4.0.0-rc53', '4.0.0-rc54', '4.0.0-rc55', '4.0.0-rc56', '4.0.0-rc57', '4.0.0-rc58', '4.0.0-rc59', '4.0.0-rc60')
-    refresh_observer = refresh_observer or old['agent_version'] in ('4.0.0-rc61', '4.0.0-rc62', '4.0.0-rc63', '4.0.0-rc64', '4.0.0-rc65', '4.0.0-rc66', '4.0.0-rc67', '4.0.0-rc68', '4.0.0-rc69', '4.0.0-rc70') or observer_oom
+    refresh_observer = refresh_observer or old['agent_version'] in ('4.0.0-rc61', '4.0.0-rc62', '4.0.0-rc63', '4.0.0-rc64', '4.0.0-rc65', '4.0.0-rc66', '4.0.0-rc67', '4.0.0-rc68', '4.0.0-rc69', '4.0.0-rc70', '4.0.0-rc71') or observer_oom
     if dedicated_host and (not refresh_observer or cron is not None):
         raise RuntimeError('dedicated:incompatible_publisher_or_observer')
     if not refresh_observer:
@@ -1304,7 +1353,7 @@ def upgrade_v4(target, caps, dedicated_host=False, memory_config=None, observer_
             wait_observer_inactive()
             execute(['systemctl', 'start', 'duplika-cloudlinux-observer.service'], timeout=60)
             sample = verify_new_observer_cycle(first_cycle_after)
-            if proposed is not None and dedicated_host and sample.get('components', {}).get('swap') != 'available':
+            if dedicated_host and profile.get('swap_counter_observer') and sample.get('components', {}).get('swap') != 'available':
                 raise RuntimeError('dedicated:observer_swap_sample_missing')
             if observer_oom and sample.get('components', {}).get('oom_counter') != 'available':
                 raise RuntimeError('proc_memory:observer_oom_sample_missing')
@@ -1319,7 +1368,8 @@ def upgrade_v4(target, caps, dedicated_host=False, memory_config=None, observer_
             wait_proc_memory_sample(target, transport_started)
         activate(target, caps, Path(old['config_path']), Path(old['profile_path']),
             [name for name in old['services'] if name not in (NAME + '.timer', 'duplika-storage-observer.timer')],
-            [name for name in old['oneshots'] if name != 'duplika-storage-observer.service'], observer_base_paths(), old['vector_binary'], old['pipeline_variant'], old.get('migration_review'), storage_enabled=add_storage or had_storage, storage_preserved=had_storage)
+            [name for name in old['oneshots'] if name != 'duplika-storage-observer.service'], observer_base_paths(), old['vector_binary'], old['pipeline_variant'], old.get('migration_review'), storage_enabled=add_storage or had_storage, storage_preserved=had_storage,
+            retain_evidence=evidence_profile(old))
 
     if cron is not None:
         print('Cierre LVE diario: cron independiente validado.')
@@ -1412,7 +1462,12 @@ def validate_current(target, caps):
             or meta.get('agent_version') != VERSION or meta.get('installer_version') != VERSION
             or identity.read(BASE / 'complete') != (VERSION + '\n').encode()):
         raise RuntimeError('upgrade:current_release_mismatch')
+    if 'health_profile' in meta and not evidence_profile(meta):
+        raise RuntimeError('upgrade:unreviewed_health_profile')
     for path in runtime_files():
+        if path.name == 'health.py' and evidence_profile(meta):
+            verify_evidence_module()
+            continue
         if identity.read(path) != (HERE / path.name).read_bytes():
             raise RuntimeError('upgrade:current_runtime_differs_from_release')
     if meta.get('resource_sampling') and meta.get('pipeline_variant') == 'observer-v4':
@@ -1635,10 +1690,14 @@ def main():
         else:
             validate_v4_upgrade(target, caps)
             identity.status(quiet=True)
-            proposed = dedicated_memory_plan(meta) if profile.get('dedicated_host') else None
+            # Preserve a validated existing observer without duplicating the
+            # swap filter or interrupting the Vector transport on each release.
+            current_memory = (profile.get('swap_counter_observer') is True and
+                              profile.get('oom_counter_observer') is True)
+            proposed = dedicated_memory_plan(meta, current_memory) if profile.get('dedicated_host') else None
             if args.operation == 'upgrade':
                 upgrade_v4(target, caps, dedicated_host=True, memory_config=proposed,
-                           observer_oom=proposed is not None)
+                           observer_oom=proposed is not None or current_memory)
                 request_publication(target)
         return
     if args.base_monitoring:
