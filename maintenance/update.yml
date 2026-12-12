@@ -1,11 +1,18 @@
 ---
 - import_playbook: pilot-selection.yml
-- name: Actualizar paquetes en el piloto cPanel
+- name: Actualizar un lote de cPanel
   hosts: seleccion_piloto
   gather_facts: false
   serial: 1
   any_errors_fatal: true
   tasks:
+    - name: Exigir el resultado de revisión y el contexto del workflow de mantenimiento
+      when: pilot_operation != 'auto-update' and not ansible_check_mode
+      ansible.builtin.assert:
+        that:
+          - maintenance_plan is defined
+          - lookup('env', 'SEMAPHORE_WORKFLOW_ID') == '1'
+          - lookup('env', 'SEMAPHORE_WORKFLOW_RUN_ID') is match('^[1-9][0-9]*$')
     - name: Ejecutar la operación y verificar servicios desde el runner
       delegate_to: localhost
       check_mode: false
