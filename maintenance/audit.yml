@@ -122,7 +122,7 @@
 
     - name: Preparar el resultado por servidor
       ansible.builtin.set_fact:
-        fleet_result: "{{ inventory_hostname | fleet_row(audit | default({}), fleet_telemetry | default(''), fleet_error | default(''), backup_contract | default(''), cpanel_min_version | default(none)) | combine({'mode': expected_modes.get(ansible_host, 'staged')}) }}"
+        fleet_result: "{{ inventory_hostname | fleet_row(audit | default({}), fleet_telemetry | default(''), fleet_error | default(''), backup_contract | default(''), cpanel_min_version | default(none)) | combine({'mode': expected_modes.get(ansible_host | hash('sha256'), 'staged')}) }}"
 
     - name: Simular la actualización de JetBackup con el resultado de la auditoría
       vars:

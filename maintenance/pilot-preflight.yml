@@ -17,6 +17,8 @@
     - name: Exigir una revisión concluyente de cada destino
       ansible.builtin.assert:
         that:
+          - operation in ['update','jetbackup']
+          - item.mode == 'approved'
           - item.error == ''
           - (item.paquetes in ['Al día', 'Pendientes']) if operation == 'update' else (item.jetbackup_actualizacion.startswith('Al día ') or item.jetbackup_actualizacion.startswith('Disponible '))
       loop: "{{ reports }}"

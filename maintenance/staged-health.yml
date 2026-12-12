@@ -22,7 +22,7 @@
         that:
           - groups['compartidos'] | length > 0
           - targets | map(attribute='host') | unique | length == targets | length
-          - expected_modes.keys() | list | difference(targets | map(attribute='host') | list) | length == 0
+          - expected_modes.keys() | list | difference(targets | map(attribute='host') | map('hash','sha256') | list) | length == 0
           - lookup('env','CPANEL_OP_KEY') | length > 0
         quiet: true
 
@@ -96,7 +96,7 @@
           changed_when: false
           register: result
           vars:
-            mode: "{{ expected_modes.get(item.host, 'staged') }}"
+            mode: "{{ expected_modes.get(item.host | hash('sha256'), 'staged') }}"
           failed_when: >-
             result.rc != 0
             or (mode == 'staged' and ('SOLO_COMPROBACION ' ~ item.host) not in result.stdout_lines)
@@ -107,7 +107,7 @@
             or not (result.stdout is regex('(?m)^SALUD_OK [0-9a-f-]{36} [0-9]+$'))
           loop: "{{ targets }}"
           loop_control:
-            label: "{{ item.host }} · {{ expected_modes.get(item.host, 'staged') }}"
+            label: "{{ item.host }} · {{ expected_modes.get(item.host | hash('sha256'), 'staged') }}"
       always:
         - ansible.builtin.file:
             path: "{{ scratch.path }}"

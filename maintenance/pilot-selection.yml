@@ -1,57 +1,59 @@
 ---
-- name: Validar la selección del piloto antes de contactar servidores
+- name: Validar el lote completo antes de contactar servidores
   hosts: localhost
   gather_facts: false
   vars:
     plan: "{{ maintenance_plan | default(review_target | default('')) }}"
     aliases: "{{ plan.split(':')[-1].split(',') | map('trim') | list }}"
+    pins: "{{ lookup('file', playbook_dir + '/operations/approved-targets.json') | from_json }}"
+    vps_names: ["ciudad_muebles","fresh","tienda_de_fotos","la_brujula","misiones_cuatro","abrafer","lipina","az","am_universidad"]
+    enrolled: "{{ reboot_verified_vps | default([]) | selectattr('enrolled','equalto',true) | list }}"
   tasks:
-    - name: Validar todos los destinos y la operación antes de procesar el primero
+    - name: Aceptar solo alias expresamente autorizados sin duplicados
       ansible.builtin.assert:
         that:
+          - plan is string
+          - plan.split(':') | length == 2
           - aliases | length > 0
           - aliases | unique | length == aliases | length
-          - aliases | difference(['benita', 'campo', 'ciudad_muebles', 'bumu', 'gracia', 'luna', 'fresh']) | length == 0
-          - plan.split(':') | length == 2
+          - aliases | difference(pins.keys() | list) | length == 0
           - plan.split(':')[0] in ['update','jetbackup','auto-update']
           - (plan == 'auto-update:fresh') if ('fresh' in aliases or plan.split(':')[0] == 'auto-update') else true
-          - aliases | difference(groups['all'] + ['ciudad_muebles','fresh']) | length == 0
-    - name: Incorporar el VPS con los datos verificados de Semaphore
-      when: "'ciudad_muebles' in aliases"
+          - aliases | difference(vps_names) | difference(groups['compartidos']) | length == 0
+
+    - name: Verificar cada compartido contra su identidad aprobada
+      ansible.builtin.assert:
+        that: (hostvars[item].ansible_host | hash('sha256')) == pins[item]
+      loop: "{{ aliases | difference(vps_names) }}"
+
+    - name: Comprobar que cada VPS tiene una única entrada verificada
+      ansible.builtin.assert:
+        that:
+          - enrolled | map(attribute='host') | map('hash','sha256') | select('equalto',pins[item]) | list | length == 1
+          - item not in groups.get('compartidos', [])
+      loop: "{{ aliases | intersect(vps_names) }}"
+
+    - name: Incorporar solo los VPS seleccionados con su clave de servidor registrada
       vars:
-        matches: "{{ reboot_verified_vps | default([]) | selectattr('host','equalto','cloud.ciudad-muebles.com.ar') | selectattr('enrolled','equalto',true) | list }}"
-      block:
-        - ansible.builtin.assert:
-            that: matches | length == 1
-        - ansible.builtin.add_host:
-            name: ciudad_muebles
-            groups: vps_cpanel_verificados
-            ansible_host: "{{ matches[0].host }}"
-            ansible_port: "{{ matches[0].port }}"
-            audit_host_key: "{{ matches[0].key }}"
-            audit_log_collection: "{{ matches[0].collection }}"
-            ansible_user: semaphore_audit
-            ansible_host_key_checking: true
-            ansible_ssh_use_tty: false
-          changed_when: false
-    - name: Incorporar el VPS con mantenimiento automático autorizado
-      when: plan == 'auto-update:fresh'
-      vars:
-        fresh_hosts: "{{ reboot_verified_vps | default([]) | selectattr('maintenance_alias','defined') | selectattr('maintenance_alias','equalto','fresh') | selectattr('enrolled','equalto',true) | list }}"
-      block:
-        - ansible.builtin.assert:
-            that: fresh_hosts | length == 1
-        - ansible.builtin.add_host:
-            name: fresh
-            groups: vps_cpanel_verificados
-            ansible_host: "{{ fresh_hosts[0].host }}"
-            ansible_port: "{{ fresh_hosts[0].port }}"
-            audit_host_key: "{{ fresh_hosts[0].key }}"
-            audit_log_collection: "{{ fresh_hosts[0].collection }}"
-            ansible_user: semaphore_audit
-            ansible_host_key_checking: true
-            ansible_ssh_use_tty: false
-          changed_when: false
+        target: "{{ by_host.values() | list | first }}"
+        by_host: >-
+          {%- set found = {} -%}
+          {%- for v in enrolled if v.host | hash('sha256') == pins[item] -%}
+          {%- set _ = found.update({v.host: v}) -%}
+          {%- endfor -%}
+          {{ found }}
+      ansible.builtin.add_host:
+        name: "{{ item }}"
+        groups: vps_cpanel_verificados
+        ansible_host: "{{ target.host }}"
+        ansible_port: "{{ target.port }}"
+        audit_host_key: "{{ target.key }}"
+        audit_log_collection: "{{ target.collection }}"
+        ansible_user: semaphore_audit
+        ansible_host_key_checking: true
+        ansible_ssh_use_tty: false
+      loop: "{{ aliases | intersect(vps_names) }}"
+      changed_when: false
     - name: Exponer el mismo grupo ordenado a la revisión y a la instalación
       ansible.builtin.add_host:
         name: "{{ item }}"

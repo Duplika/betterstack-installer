@@ -1,10 +1,8 @@
 ---
-# Read-only expectations only. These values cannot grant update privileges.
-expected_modes:
-  benita.duplika.com: approved
-  bumu.duplika.com: approved
-  campo.duplika.com: approved
-  gracia.duplika.com: approved
-  luna.duplika.com: approved
-  cloud.ciudad-muebles.com.ar: approved
-  cloud.distribuidorafresh.com.ar: automatic
+# Solo expectativas de lectura. Los permisos se controlan localmente.
+expected_modes: >-
+  {%- set modes = {} -%}
+  {%- for alias,digest in (lookup('file', playbook_dir + '/operations/approved-targets.json') | from_json).items() -%}
+  {%- set _ = modes.update({digest: ('automatic' if alias == 'fresh' else 'approved')}) -%}
+  {%- endfor -%}
+  {{ modes }}
