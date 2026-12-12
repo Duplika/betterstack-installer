@@ -5,7 +5,7 @@
   vars_files: [access-modes.yml]
   gather_facts: false
   vars:
-    usar_uptime: "{{ inventory_hostname in groups.get('vps_cpanel_verificados', []) }}"
+    requiere_colector: "{{ ansible_host not in ['cloud.ciudad-muebles.com.ar', 'cloud.distribuidorafresh.com.ar'] }}"
     coleccion_metricas: "{{ audit_log_collection | regex_replace('_logs$', '_metrics') }}"
   tasks:
     - name: Comprobar el servidor y conservar el motivo de cualquier fallo
@@ -75,18 +75,15 @@
             timeout: 20
             return_content: true
             body: >-
-              SELECT toString(max(dt), 'UTC') AS ultimo_evento_utc,
-              dateDiff('second', max(dt), now()) AS antiguedad_s
-              {% if usar_uptime | bool %}
-              , (SELECT toString(maxOrNull(dt), 'UTC') FROM remote({{ coleccion_metricas }})
-                 WHERE dt BETWEEN now() - INTERVAL 7 DAY AND now() AND logs_count > 0) AS ultimo_log_utc
+              SELECT toString(maxIf(dt, name = 'uptime'), 'UTC') AS ultimo_evento_utc,
+              dateDiff('second', maxIf(dt, name = 'uptime'), now()) AS antiguedad_s,
+              dateDiff('second', maxIf(dt, name = 'duplika_collector_heartbeat'), now()) AS edad_colector_s,
+              (SELECT toString(maxOrNull(dt), 'UTC') FROM remote({{ coleccion_metricas }})
+               WHERE dt BETWEEN now() - INTERVAL 7 DAY AND now() AND logs_count > 0) AS ultimo_log_utc
               FROM remote({{ coleccion_metricas }})
-              {% else %}
-              FROM remote({{ audit_log_collection }})
-              {% endif %}
               WHERE dt BETWEEN now() - INTERVAL 30 MINUTE AND now()
-              {% if usar_uptime | bool %} AND name = 'uptime' {% endif %}
-              HAVING count() > 0 FORMAT JSON
+              AND name IN ('uptime','duplika_collector_heartbeat') AND metrics_count > 0
+              HAVING countIf(name = 'uptime') > 0 FORMAT JSON
           delegate_to: localhost
           register: telemetry
           changed_when: false
@@ -101,21 +98,23 @@
         - name: Comprobar que haya eventos en la ventana consultada
           ansible.builtin.assert:
             that: (telemetry.content | from_json).data | length > 0
-            fail_msg: "Falta la señal de {{ 'uptime' if usar_uptime | bool else 'logs' }} en Better Stack en los últimos 30 minutos."
+            fail_msg: "Falta la señal de uptime en Better Stack en los últimos 30 minutos."
 
         - name: Informar el último evento y verificar su antigüedad
           vars:
             evento: "{{ (telemetry.content | from_json).data | first }}"
             detalle: "Último evento en Better Stack (UTC) {{ evento.ultimo_evento_utc }}, antigüedad {{ evento.antiguedad_s }} s."
           ansible.builtin.assert:
-            that: evento.antiguedad_s | int <= 1200
+            that:
+              - evento.antiguedad_s | int <= 1200
+              - not (requiere_colector | bool) or evento.edad_colector_s | int <= 1200
             success_msg: "{{ detalle }}"
-            fail_msg: "{{ detalle }} Supera el umbral de 20 minutos."
+            fail_msg: "{{ detalle }} Falta uptime o señal del colector en los últimos 20 minutos."
         - name: Registrar la hora del evento verificado
           ansible.builtin.set_fact:
             fleet_telemetry: >-
               {%- set row = (telemetry.content | from_json).data[0] -%}
-              {% if usar_uptime | bool %}uptime {{ row.ultimo_evento_utc }} UTC · último log (minuto UTC): {{ row.ultimo_log_utc or 'sin registros en 7 días' }}{% else %}{{ row.ultimo_evento_utc }} UTC{% endif %}
+              uptime {{ row.ultimo_evento_utc }} UTC · último log (minuto UTC): {{ row.ultimo_log_utc or 'sin registros en 7 días' }}{% if requiere_colector | bool %} · colector hace {{ row.edad_colector_s }} s{% endif %}
       rescue:
         - name: Conservar el error en el resumen
           ansible.builtin.set_fact:
