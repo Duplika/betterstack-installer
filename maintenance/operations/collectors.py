@@ -44,8 +44,13 @@ def fetch(sql):
 
 def review(item, query=fetch):
     host,(source,table) = item
-    if not re.fullmatch(r'[a-z0-9][a-z0-9.-]+',host) or not re.fullmatch(r't[0-9]+_[a-z0-9_]+',table) or type(source) != int:
-        return False, 'Inventario inválido'
+    if not re.fullmatch(r'[a-z0-9][a-z0-9.-]+',host):
+        return False, 'Nombre inválido en el inventario'
+    if not re.fullmatch(r't[0-9]+_[a-z0-9_]+',str(table)):
+        return False, host+' | colección inválida'
+    if not re.fullmatch(r'[1-9][0-9]{0,15}',str(source)):
+        return False, host+' | identificador inválido'
+    source = int(source)
     try:
         metrics = query(METRICS.format(table=table))
         row = query(IDENTITY.format(host=host,table=table))
@@ -75,7 +80,7 @@ def review(item, query=fetch):
 
 def main():
     fleet=json.load(sys.stdin)
-    if not isinstance(fleet,dict) or not fleet or len({v[0] for v in fleet.values()})!=len(fleet) or len({v[1] for v in fleet.values()})!=len(fleet):
+    if not isinstance(fleet,dict) or not fleet or len({str(v[0]) for v in fleet.values()})!=len(fleet) or len({v[1] for v in fleet.values()})!=len(fleet):
         sys.exit('Inventario vacío o duplicado')
     with ThreadPoolExecutor(max_workers=3) as pool:
         rows=list(pool.map(review,sorted(fleet.items())))
