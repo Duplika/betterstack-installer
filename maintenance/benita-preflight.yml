@@ -20,7 +20,7 @@
   gather_facts: false
   vars_files: [access-modes.yml]
   vars:
-    habilitado: "{{ expected_modes.get(ansible_host, 'staged') == 'approved' }}"
+    habilitado: "{{ expected_modes.get(ansible_host | hash('sha256'), 'staged') == 'approved' }}"
     estado: "{{ 'Pendiente de habilitación' if not habilitado else ('Al día' if fleet_result.paquetes == 'Al día' else 'Disponible para aprobación') }}"
   tasks:
     - name: Confirmar que la revisión fue concluyente
