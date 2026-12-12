@@ -26,7 +26,7 @@ ACCESS = re.compile(r'^\S+\s+\S+\s+\S+\s+\[[^\]]+\]\s+"(?P<method>[A-Z]+)\s+(?P<
 DOMAIN = re.compile(r'^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$')
 USER = re.compile(r'^[a-zA-Z0-9_-]{1,64}$')
 TEMPLATE_VERSION = 4
-COLLECTOR_RELEASE = '4.0.0-rc70'
+COLLECTOR_RELEASE = '4.0.0-rc71'
 
 
 SAMPLE_INTERVAL_SECONDS = 300
@@ -1139,6 +1139,149 @@ def daily_lve_rows(data):
     return [accounts[key] for key in sorted(accounts)], skipped
 
 
+def daily_web_samples(rows, day, seconds, directory='/etc/apache2/logs/domlogs'):
+    """Optional bounded main-domain evidence. Never emit peers, URLs or raw errors."""
+    import collections
+    import ipaddress
+    import os
+    import pwd
+    import re
+    import stat
+    import time
+    started, cpu = time.monotonic(), time.process_time()
+    deadline = started + seconds
+    stats = dict(version=2, bytes_read=0, eligible=len(rows), with_hits=0)
+    reasons = collections.Counter()
+    # Month abbreviations in Apache logs are English even under a Spanish locale.
+    stamp = ('[%02d/%s/%04d:' % (day.day, 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split()[day.month-1], day.year)).encode()
+    allowed = {0}
+    try:
+        uid = pwd.getpwnam('nobody').pw_uid
+        if uid > 0:
+            allowed.add(uid)
+    except (KeyError, OSError):
+        pass
+    def safe_dir():
+        # Traverse only root-controlled directories, pin the final directory.
+        path = os.path.realpath(directory)
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        fd = os.open('/', flags)
+        try:
+            for part in path.split('/'):
+                if not part:
+                    continue
+                child = os.open(part, flags, dir_fd=fd)
+                os.close(fd)
+                fd = child
+                s = os.fstat(fd)
+                if s.st_uid or s.st_mode & 0o022:
+                    raise PermissionError()
+            return fd
+        except Exception:
+            os.close(fd)
+            raise
+    def sample(domain, fd):
+        if not re.fullmatch(r'[a-z0-9][a-z0-9.-]{0,252}', domain) or '..' in domain:
+            return dict(status='invalid_domain')
+        paths, peers, hours = (collections.Counter() for _ in range(3))
+        hits = bots = 0
+        status = 'missing'
+        for suffix in ('-ssl_log', ''):
+            if time.monotonic() >= deadline:
+                status = 'budget'
+                break
+            try:
+                name = domain + suffix
+                before = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if not stat.S_ISREG(before.st_mode) or before.st_uid not in allowed or before.st_mode & 0o022:
+                    status = 'unsafe'
+                    continue
+                flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                with os.fdopen(os.open(name, flags, dir_fd=fd), 'rb') as f:
+                    s = os.fstat(f.fileno())
+                    if not os.path.samestat(before, s) or not stat.S_ISREG(s.st_mode) or s.st_uid not in allowed or s.st_mode & 0o022:
+                        status = 'unsafe'
+                        continue
+                    offset = max(0, s.st_size - 65536)
+                    f.seek(offset)
+                    data = f.read(65536)
+                    stats['bytes_read'] += len(data)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                status = 'read_error'
+                continue
+            if status == 'missing':
+                status = 'no_matching_entries' if data else 'empty'
+            elif data and status == 'empty':
+                status = 'no_matching_entries'
+            if offset:
+                data = data.partition(b'\n')[2]
+            for i, line in enumerate(data.splitlines()):
+                if i % 16 == 0 and time.monotonic() >= deadline:
+                    status = 'budget'
+                    break
+                if stamp not in line:
+                    continue
+                parts = line[:2048].split(b'"', 6)
+                if len(parts) < 3 or stamp not in parts[0]:
+                    continue
+                hour = parts[0].partition(stamp)[2][:2]
+                req = parts[1].split()
+                if len(req) < 2 or len(hour) != 2 or not hour.isdigit() or int(hour) > 23:
+                    continue
+                try:
+                    peer = ipaddress.ip_address(parts[0].split()[0].decode('ascii'))
+                except (IndexError, ValueError):
+                    continue
+                path = req[1].partition(b'?')[0].lower()
+                if path.startswith(b'/wp-json/'):
+                    key = '/wp-json/*'
+                elif path in (b'/wp-cron.php', b'/wp-admin/admin-ajax.php', b'/xmlrpc.php', b'/wp-login.php'):
+                    key = path.decode('ascii')
+                elif path.endswith((b'.jpg', b'.png', b'.webp', b'.js', b'.css', b'.woff2', b'.svg', b'.ico')):
+                    key = 'static'
+                else:
+                    key = 'other'
+                paths[key] += 1
+                peers[peer] += 1
+                hours[hour.decode('ascii')] += 1
+                hits += 1
+                if len(parts) > 5 and re.search(br'bot|crawl|spider|slurp', parts[5], re.I):
+                    bots += 1
+        if not hits:
+            return dict(status=status)
+        return dict(status='sampled' if status not in ('budget', 'read_error', 'unsafe') else status,
+                    hits=hits, bots=bots, peak=hours.most_common(1)[0][0],
+                    top_ip_hits=max(peers.values()), paths=dict(paths))
+    fd = None
+    try:
+        if rows:
+            fd = safe_dir()
+        for row in sorted(rows, key=lambda r: -sum(v['faults'] for v in r['resources'].values())):
+            if time.monotonic() >= deadline:
+                result = dict(status='budget')
+            else:
+                try:
+                    result = sample(row.get('domain', '').lower(), fd)
+                except Exception:
+                    result = dict(status='error')
+            row['web_sample'] = dict(result, partial=True, scope='main_domain_tail')
+    except Exception:
+        for row in rows:
+            row.setdefault('web_sample', dict(status='directory_error', partial=True))
+    finally:
+        if fd is not None:
+            os.close(fd)
+    for row in rows:
+        result = row['web_sample']
+        reasons[result['status']] += 1
+        stats['with_hits'] += int(bool(result.get('hits')))
+    stats.update(statuses=dict(reasons), elapsed_ms=int((time.monotonic()-started)*1000),
+                 cpu_ms=int((time.process_time()-cpu)*1000))
+    return stats
+
+
 def collect_daily_lve(out, state, profile, now):
     if profile.get('capabilities', {}).get('lve_status') != 'available':
         return 'not_supported'
@@ -1165,13 +1308,21 @@ def collect_daily_lve(out, state, profile, now):
         report = dict(report_date=day, report_id=report_id, report_schema=1,
                       window_start=int(start.timestamp()), window_end=int(today.timestamp()))
         published = 0
+        if socket.getfqdn().lower().endswith('.duplika.com'):
+            eligible = [r for r in rows if sum(v['faults'] for v in r['resources'].values()) > DAILY_LVE_FAULT_THRESHOLD]
+            try:
+                web_stats = daily_web_samples(eligible, start.date(), 3)
+            except Exception:
+                web_stats = {'version': 2, 'error': True}
+        else:
+            web_stats = None
         for row in rows:
             faults = sum(resource['faults'] for resource in row['resources'].values())
             if faults > DAILY_LVE_FAULT_THRESHOLD:
                 out.log('account_resource_daily', **report, **row)
                 published += 1
         out.log('account_resource_daily_complete', publisher='cloudlinux_observer', **report, account_count=published,
-                evaluated_account_count=len(rows), fault_threshold=DAILY_LVE_FAULT_THRESHOLD,
+                evaluated_account_count=len(rows), **({'web_coverage': web_stats} if web_stats is not None else {}), fault_threshold=DAILY_LVE_FAULT_THRESHOLD,
                 skipped_placeholders=skipped, **({'reseller_resources': resellers} if resellers is not None else {}))
         entry['day'] = day
         return 'available'
