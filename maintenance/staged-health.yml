@@ -2,16 +2,7 @@
 - name: Comprobar el acceso de salud de sem_update desde el runner
   hosts: localhost
   gather_facts: false
-  vars:
-    # Read-only expectations only. These values cannot grant update privileges.
-    expected_modes:
-      benita.duplika.com: approved
-      bumu.duplika.com: approved
-      campo.duplika.com: approved
-      gracia.duplika.com: approved
-      luna.duplika.com: approved
-      cloud.ciudad-muebles.com.ar: approved
-      cloud.distribuidorafresh.com.ar: automatic
+  vars_files: [access-modes.yml]
   tasks:
     - name: Incluir todos los compartidos y los VPS inscritos
       ansible.builtin.set_fact:
