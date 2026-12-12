@@ -31,6 +31,9 @@
                   -o StrictHostKeyChecking=yes
                   -o UserKnownHostsFile={{ host_keys.path }}
                   -o GlobalKnownHostsFile=/dev/null
+                  -o ConnectTimeout=12 -o ConnectionAttempts=1
+                  -o ServerAliveInterval=15 -o ServerAliveCountMax=2
+              timeout: 330
               register: audit
               changed_when: false
               failed_when: false
@@ -47,7 +50,7 @@
 
             - name: Confirmar que se completaron las comprobaciones
               ansible.builtin.assert:
-                that: audit.rc == 0
+                that: audit.rc | default(-1) == 0
                 fail_msg: "La revisión encontró errores. Ver el informe anterior."
           always:
             - name: Retirar el archivo temporal del runner

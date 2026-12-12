@@ -16,13 +16,14 @@ if command -v dnf >/dev/null; then
 else
   packages=yum
 fi
-"$packages" -q --setopt='*.skip_if_unavailable=False' check-update
+timeout -k 10 180 "$packages" -q --setopt='*.skip_if_unavailable=False' check-update
 case $? in
   0) echo "Paquetes al día";;
   100) echo "Hay actualizaciones disponibles";;
+  124|137) echo "Tiempo agotado consultando repositorios (180 s)"; errors=1;;
   *) echo "Error consultando repositorios"; errors=1;;
 esac
-reboot_report=$(needs-restarting -r 2>&1)
+reboot_report=$(timeout -k 5 30 needs-restarting -r 2>&1)
 rc=$?
 echo "$reboot_report"
 case "$rc:$reboot_report" in
@@ -47,11 +48,11 @@ else
   echo "$unit inactivo"; errors=1
 fi
 # Keep package and service checks usable if JetBackup is absent or unavailable.
-if jb_version=$(timeout 20 /usr/bin/jetbackup5 --version 2>/dev/null); then
+if jb_version=$(timeout -k 5 20 /usr/bin/jetbackup5 --version 2>/dev/null); then
   printf '%s\n' "$jb_version" | sed -n '/^JetBackup - Base /{p;q;}'
 fi
 # Compare only the vendor's version for the configured tier in the fleet report.
-if jet_info=$(timeout 35 /usr/bin/jetapps --info jetbackup5-cpanel 2>/dev/null); then
+if jet_info=$(timeout -k 5 35 /usr/bin/jetapps --info jetbackup5-cpanel 2>/dev/null); then
   printf '%s\n' "$jet_info" | sed -nE '/^(Package|Available Tiers|Current Tier|Installed Version): /s/^/JetApps /p'
 fi
 exit "$errors"

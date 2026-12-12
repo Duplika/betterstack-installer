@@ -2,25 +2,50 @@
 - name: Comprobar el acceso de salud de sem_update desde el runner
   hosts: localhost
   gather_facts: false
+  vars:
+    # Read-only expectations only. These values cannot grant update privileges.
+    expected_modes:
+      benita.duplika.com: approved
+      bumu.duplika.com: approved
+      campo.duplika.com: approved
+      gracia.duplika.com: approved
+      luna.duplika.com: approved
+      cloud.ciudad-muebles.com.ar: approved
+      cloud.distribuidorafresh.com.ar: automatic
   tasks:
-    - name: Seleccionar los compartidos y VPS incorporados en modo de comprobación
+    - name: Incluir todos los compartidos y los VPS inscritos
       ansible.builtin.set_fact:
         targets: >-
           {%- set result = [] -%}
-          {%- for alias in groups['compartidos'] if alias not in ['benita','campo','bumu','gracia','luna'] -%}
+          {%- for alias in groups['compartidos'] -%}
           {%- set h = hostvars[alias] -%}
           {%- set _ = result.append(dict(host=h.ansible_host, port=h.ansible_port, key=h.audit_host_key)) -%}
           {%- endfor -%}
-          {%- for v in reboot_verified_vps if v.enrolled and v.host not in ['cloud.ciudad-muebles.com.ar','cloud.distribuidorafresh.com.ar'] -%}
+          {%- for v in reboot_verified_vps if v.enrolled is sameas true -%}
           {%- set _ = result.append(dict(host=v.host, port=v.port, key=v.key)) -%}
           {%- endfor -%}
           {{ result }}
 
-    - ansible.builtin.assert:
+    - name: Validar cobertura e identidades antes de conectar
+      ansible.builtin.assert:
         that:
-          - targets | length == 15
-          - targets | map(attribute='host') | unique | length == 15
+          - groups['compartidos'] | length > 0
+          - targets | map(attribute='host') | unique | length == targets | length
+          - expected_modes.keys() | list | difference(targets | map(attribute='host') | list) | length == 0
           - lookup('env','CPANEL_OP_KEY') | length > 0
+        quiet: true
+
+    - name: Comprobar los datos de conexión
+      ansible.builtin.assert:
+        that:
+          - item.host is match('^[a-z0-9][a-z0-9.-]+[a-z0-9]$')
+          - item.port | int > 0 and item.port | int <= 65535
+          - item.key | length > 20
+          - item.key.splitlines() | length == 1
+        quiet: true
+      loop: "{{ targets }}"
+      loop_control:
+        label: "{{ item.host }}"
 
     - ansible.builtin.tempfile:
         state: directory
@@ -47,6 +72,10 @@
         - name: Verificar identidad del servidor y salud mediante el único comando permitido
           ansible.builtin.command:
             argv:
+              - timeout
+              - "-k"
+              - "5"
+              - "45"
               - ssh
               - -F
               - /dev/null
@@ -75,12 +104,19 @@
               - health
           changed_when: false
           register: result
+          vars:
+            mode: "{{ expected_modes.get(item.host, 'staged') }}"
           failed_when: >-
-            result.rc != 0 or ('SOLO_COMPROBACION ' ~ item.host) not in result.stdout_lines
+            result.rc != 0
+            or (mode == 'staged' and ('SOLO_COMPROBACION ' ~ item.host) not in result.stdout_lines)
+            or (mode != 'staged' and ('ACTUALIZACION_CON_RESPALDO_V1' not in result.stdout_lines
+                or 'SOLO_COMPROBACION' in result.stdout))
+            or (mode == 'automatic' and ('MANTENIMIENTO_SIN_RESPALDO ' ~ item.host) not in result.stdout_lines)
+            or (mode != 'automatic' and 'MANTENIMIENTO_SIN_RESPALDO' in result.stdout)
             or not (result.stdout is regex('(?m)^SALUD_OK [0-9a-f-]{36} [0-9]+$'))
           loop: "{{ targets }}"
           loop_control:
-            label: "{{ item.host }}"
+            label: "{{ item.host }} · {{ expected_modes.get(item.host, 'staged') }}"
       always:
         - ansible.builtin.file:
             path: "{{ scratch.path }}"
